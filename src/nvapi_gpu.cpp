@@ -684,7 +684,7 @@ NVAPI_FUNCTION NvAPI_GPU_CudaEnumComputeCapableGpus(NV_COMPUTE_GPU_TOPOLOGY* pCo
     if (!pComputeTopo)
         return InvalidArgument(n);
 
-    if (pComputeTopo->version != NV_COMPUTE_GPU_TOPOLOGY_VER1)
+    if (pComputeTopo->version != NV_COMPUTE_GPU_TOPOLOGY_VER1 && pComputeTopo->version != NV_COMPUTE_GPU_TOPOLOGY_VER)
         return IncompatibleStructVersion(n, pComputeTopo->version);
 
     auto cudaCapableGpus = std::vector<NvPhysicalGpuHandle>(0);
@@ -707,6 +707,21 @@ NVAPI_FUNCTION NvAPI_GPU_CudaEnumComputeCapableGpus(NV_COMPUTE_GPU_TOPOLOGY* pCo
                 pComputeTopoV1->computeGpus[i].hPhysicalGpu = cudaCapableGpus[i];
                 pComputeTopoV1->computeGpus[i].flags = flags;
             }
+            break;
+        }
+        case NV_COMPUTE_GPU_TOPOLOGY_VER: {
+            auto pComputeTopoV2 = reinterpret_cast<NV_COMPUTE_GPU_TOPOLOGY_V2*>(pComputeTopo);
+            static std::mutex computeGpusMutex;
+            static std::array<NV_COMPUTE_GPU, NVAPI_MAX_PHYSICAL_GPUS> computeGpus{};
+
+            std::scoped_lock lock(computeGpusMutex);
+            auto count = std::min<size_t>(cudaCapableGpus.size(), computeGpus.size());
+            for (auto i = 0U; i < count; i++) {
+                computeGpus[i].hPhysicalGpu = cudaCapableGpus[i];
+                computeGpus[i].flags = flags;
+            }
+            pComputeTopoV2->gpuCount = static_cast<NvU32>(count);
+            pComputeTopoV2->computeGpus = computeGpus.data();
             break;
         }
         default:
