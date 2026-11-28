@@ -11,7 +11,7 @@ DefaultTestEnvironment::DefaultTestEnvironment() {
     output = mockFactory->CreateDXGIOutput6Mock();
 }
 
-[[nodiscard]] std::array<std::unique_ptr<expectation>, 23> DefaultTestEnvironment::ConfigureExpectations() {
+[[nodiscard]] std::array<std::unique_ptr<expectation>, 24> DefaultTestEnvironment::ConfigureExpectations() {
     auto dxgiFactory = mockFactory->GetDXGIFactoryMock();
     auto vk = mockFactory->GetVkMock();
     auto nvml = mockFactory->GetNvmlMock();
@@ -61,6 +61,8 @@ DefaultTestEnvironment::DefaultTestEnvironment() {
 
         NAMED_ALLOW_CALL(*vk, IsAvailable())
             .RETURN(true),
+        NAMED_ALLOW_CALL(*vk, GetPhysicalDeviceApiVersion(_, _))
+            .RETURN(VK_API_VERSION_1_1),
         NAMED_ALLOW_CALL(*vk, GetDeviceExtensions(_, _))
             .RETURN(std::set<std::string>{VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME}),
         NAMED_ALLOW_CALL(*vk, GetPhysicalDeviceProperties2(_, _, _))
