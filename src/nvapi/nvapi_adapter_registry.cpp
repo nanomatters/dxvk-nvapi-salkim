@@ -39,10 +39,6 @@ namespace dxvk {
         if (!m_vk || !m_vk->IsAvailable())
             return false;
 
-        m_nvml = m_resourceFactory.CreateNvml();
-        if (m_nvml->IsAvailable())
-            log::info("NVML loaded and initialized successfully");
-
         Com<IDXGIVkInteropFactory1> dxgiVkInteropFactory;
         if (SUCCEEDED(m_dxgiFactory->QueryInterface(IID_PPV_ARGS(&dxgiVkInteropFactory))))
             m_dxgiVkInterop = dxgiVkInteropFactory;
@@ -54,14 +50,24 @@ namespace dxvk {
             if (FAILED(dxgiAdapter->QueryInterface(IID_PPV_ARGS(&dxgiAdapter3))))
                 continue;
 
-            auto nvapiAdapter = new NvapiAdapter(*m_vk, *m_nvml, dxgiAdapter3);
+            auto nvapiAdapter = new NvapiAdapter(*m_vk, dxgiAdapter3);
             if (nvapiAdapter->Initialize(i, m_nvapiOutputs))
                 m_nvapiAdapters.push_back(nvapiAdapter);
             else
                 delete nvapiAdapter;
         }
 
-        return !m_nvapiAdapters.empty();
+        if (m_nvapiAdapters.empty())
+            return false;
+
+        m_nvml = m_resourceFactory.CreateNvml();
+        if (m_nvml && m_nvml->IsAvailable()) {
+            log::info("NVML loaded and initialized successfully");
+            for (auto adapter : m_nvapiAdapters)
+                adapter->InitializeNvml(*m_nvml);
+        }
+
+        return true;
     }
 
     uint32_t NvapiAdapterRegistry::GetAdapterCount() const {

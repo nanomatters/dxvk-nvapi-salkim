@@ -33,6 +33,14 @@ namespace dxvk {
         return m_vkGetDeviceProcAddr(vkDevice, name);
     }
 
+    uint32_t Vk::GetPhysicalDeviceApiVersion(VkInstance vkInstance, VkPhysicalDevice vkDevice) const {
+        auto getProperties = GetInstanceProcAddress<PFN_vkGetPhysicalDeviceProperties>(vkInstance, "vkGetPhysicalDeviceProperties");
+        VkPhysicalDeviceProperties properties{};
+        if (getProperties)
+            getProperties(vkDevice, &properties);
+        return properties.apiVersion;
+    }
+
     std::set<std::string> Vk::GetDeviceExtensions(VkInstance vkInstance, VkPhysicalDevice vkDevice) const {
         auto vkEnumerateDeviceExtensionProperties =
             GetInstanceProcAddress<PFN_vkEnumerateDeviceExtensionProperties>(
