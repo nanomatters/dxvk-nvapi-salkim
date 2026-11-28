@@ -93,6 +93,37 @@ TEST_CASE("Initialize succeeds", "[.sysinfo]") {
     }
 }
 
+TEST_CASE("Initialize retries an unsupported driver on the same adapter", "[.sysinfo]") {
+    const auto acceptedDriver = GENERATE(VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_MESA_NVK);
+    const auto device = reinterpret_cast<VkPhysicalDevice>(1);
+
+    for (auto driver : {VK_DRIVER_ID_MESA_RADV, acceptedDriver}) {
+        DefaultTestEnvironment t;
+        auto expectations = t.ConfigureExpectations();
+        ALLOW_CALL(*t.DXGIAdapter(), GetVulkanHandles(_, _))
+            .LR_SIDE_EFFECT(*_2 = device);
+        REQUIRE_CALL(*t.Vk(), GetPhysicalDeviceApiVersion(_, device))
+            .RETURN(VK_API_VERSION_1_2);
+        ALLOW_CALL(*t.Vk(), GetPhysicalDeviceProperties2(_, device, _))
+            .LR_SIDE_EFFECT(VkMock::ConfigureGetPhysicalDeviceProperties2(_3, [driver](auto props) {
+                if (props.driverProps)
+                    props.driverProps->driverID = driver;
+            }));
+
+        if (driver == VK_DRIVER_ID_MESA_RADV) {
+            FORBID_CALL(*t.Vk(), GetDeviceExtensions(_, _));
+            REQUIRE(NvAPI_Initialize() == NVAPI_NVIDIA_DEVICE_NOT_FOUND);
+            REQUIRE(t.Nvml() != nullptr); // The factory still owns the unopened NVML mock.
+            REQUIRE(NvAPI_Unload() == NVAPI_API_NOT_INITIALIZED);
+        } else {
+            REQUIRE_CALL(*t.Vk(), GetDeviceExtensions(_, device))
+                .RETURN(std::set<std::string>{VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME});
+            REQUIRE(NvAPI_Initialize() == NVAPI_OK);
+            REQUIRE(NvAPI_Unload() == NVAPI_OK);
+        }
+    }
+}
+
 TEST_CASE("Sysinfo methods succeed", "[.sysinfo]") {
     auto primaryDisplayId = 0x00010001;
     auto t = std::make_unique<DefaultTestEnvironment>();

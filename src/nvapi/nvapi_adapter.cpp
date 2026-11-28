@@ -6,8 +6,8 @@
 #include "../util/util_version.h"
 
 namespace dxvk {
-    NvapiAdapter::NvapiAdapter(Vk& vk, Nvml& nvml, Com<IDXGIAdapter3> dxgiAdapter)
-        : m_vk(vk), m_nvml(nvml), m_dxgiAdapter(std::move(dxgiAdapter)) {}
+    NvapiAdapter::NvapiAdapter(Vk& vk, Com<IDXGIAdapter3> dxgiAdapter)
+        : m_vk(vk), m_dxgiAdapter(std::move(dxgiAdapter)) {}
 
     NvapiAdapter::~NvapiAdapter() = default;
 
@@ -38,17 +38,25 @@ namespace dxvk {
         VkPhysicalDevice vkDevice = VK_NULL_HANDLE;
         dxgiVkInteropAdapter->GetVulkanHandles(&vkInstance, &vkDevice);
 
+        const bool allowOtherDrivers = env::getEnvVariable(allowOtherDriversEnvName) == "1";
+
+        VkPhysicalDeviceProperties2 deviceProperties2{};
+        deviceProperties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+
+        // A rejected adapter can be probed every frame. Driver properties are core in
+        // Vulkan 1.2, so check the driver DXVK exposes before enumerating extensions.
+        if (!allowOtherDrivers && m_vk.GetPhysicalDeviceApiVersion(vkInstance, vkDevice) >= VK_API_VERSION_1_2) {
+            m_vkDriverProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+            deviceProperties2.pNext = &m_vkDriverProperties;
+            m_vk.GetPhysicalDeviceProperties2(vkInstance, vkDevice, &deviceProperties2);
+            if (m_vkDriverProperties.driverID && !HasNvProprietaryDriver() && !HasNvkDriver())
+                return false;
+            deviceProperties2.pNext = nullptr;
+        }
+
         m_vkExtensions = m_vk.GetDeviceExtensions(vkInstance, vkDevice);
         if (m_vkExtensions.empty())
             return false;
-
-        // Query Properties for this device. Per section 4.1.2. Extending Physical Device From Device Extensions of the Vulkan
-        // 1.2.177 Specification, we must first query that a device extension is
-        // supported before requesting information on its physical-device-level
-        // functionality (ie: Properties).
-        VkPhysicalDeviceProperties2 deviceProperties2{};
-        deviceProperties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-        deviceProperties2.pNext = nullptr;
 
         if (IsVkDeviceExtensionSupported(VK_EXT_PCI_BUS_INFO_EXTENSION_NAME)) {
             m_vkPciBusProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PCI_BUS_INFO_PROPERTIES_EXT;
@@ -56,7 +64,7 @@ namespace dxvk {
             deviceProperties2.pNext = &m_vkPciBusProperties;
         }
 
-        if (IsVkDeviceExtensionSupported(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
+        if (!m_vkDriverProperties.driverID && IsVkDeviceExtensionSupported(VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
             m_vkDriverProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES_KHR;
             m_vkDriverProperties.pNext = deviceProperties2.pNext;
             deviceProperties2.pNext = &m_vkDriverProperties;
@@ -87,11 +95,10 @@ namespace dxvk {
         m_vk.GetPhysicalDeviceProperties2(vkInstance, vkDevice, &deviceProperties2);
         m_vkProperties = deviceProperties2.properties;
 
-        auto allowOtherDrivers = env::getEnvVariable(allowOtherDriversEnvName);
-        if (allowOtherDrivers == "1")
+        if (allowOtherDrivers)
             log::info(str::format(allowOtherDriversEnvName, " is set, reporting also GPUs with non-NVIDIA proprietary driver"));
 
-        if (!HasNvProprietaryDriver() && !HasNvkDriver() && allowOtherDrivers != "1")
+        if (!HasNvProprietaryDriver() && !HasNvkDriver() && !allowOtherDrivers)
             return false;
 
         if ((HasNvProprietaryDriver() || HasNvkDriver())
@@ -121,28 +128,6 @@ namespace dxvk {
             outputs.push_back(nvapiOutput);
         }
 
-        if (m_nvml.IsAvailable()) {
-            char pciId[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
-
-            snprintf(pciId, NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE, NVML_DEVICE_PCI_BUS_ID_FMT,
-                m_vkPciBusProperties.pciDomain,
-                m_vkPciBusProperties.pciBus,
-                m_vkPciBusProperties.pciDevice);
-
-            nvmlDevice_t nvmlDevice{};
-            auto result = m_nvml.DeviceGetHandleByPciBusId_v2(pciId, &nvmlDevice);
-            if (result == NVML_SUCCESS) {
-                m_nvmlDevice = nvmlDevice;
-
-                nvmlMemory_v2_t memory{};
-                memory.version = nvmlMemory_v2;
-                if (m_nvml.DeviceGetMemoryInfo_v2(m_nvmlDevice, &memory) == NVML_SUCCESS) {
-                    m_memoryInfo.ReservedVideoMemory = memory.reserved;
-                }
-            } else
-                log::info(str::format("NVML failed to find device with PCI BusId [", pciId, "]: ", m_nvml.ErrorString(result)));
-        }
-
         auto driverVersion = env::getEnvVariable(driverVersionEnvName);
         if (!driverVersion.empty()) {
             char* end{};
@@ -157,6 +142,29 @@ namespace dxvk {
         }
 
         return true;
+    }
+
+    void NvapiAdapter::InitializeNvml(Nvml& nvml) {
+        m_nvml = &nvml;
+        char pciId[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
+
+        snprintf(pciId, NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE, NVML_DEVICE_PCI_BUS_ID_FMT,
+            m_vkPciBusProperties.pciDomain,
+            m_vkPciBusProperties.pciBus,
+            m_vkPciBusProperties.pciDevice);
+
+        nvmlDevice_t nvmlDevice{};
+        auto result = nvml.DeviceGetHandleByPciBusId_v2(pciId, &nvmlDevice);
+        if (result == NVML_SUCCESS) {
+            m_nvmlDevice = nvmlDevice;
+
+            nvmlMemory_v2_t memory{};
+            memory.version = nvmlMemory_v2;
+            if (nvml.DeviceGetMemoryInfo_v2(m_nvmlDevice, &memory) == NVML_SUCCESS) {
+                m_memoryInfo.ReservedVideoMemory = memory.reserved;
+            }
+        } else
+            log::info(str::format("NVML failed to find device with PCI BusId [", pciId, "]: ", nvml.ErrorString(result)));
     }
 
     std::string NvapiAdapter::GetDeviceName() const {
@@ -192,7 +200,7 @@ namespace dxvk {
             return 0;
 
         nvmlPciInfo_t pciInfo{};
-        auto result = this->m_nvml.DeviceGetPciInfo_v3(this->m_nvmlDevice, &pciInfo);
+        auto result = m_nvml->DeviceGetPciInfo_v3(this->m_nvmlDevice, &pciInfo);
         return result == NVML_SUCCESS ? pciInfo.pciSubSystemId : 0;
     }
 
@@ -313,16 +321,10 @@ namespace dxvk {
     }
 
     Nvml* NvapiAdapter::GetNvml() const {
-        if (!this->m_nvml.IsAvailable())
-            return nullptr;
-
-        return &m_nvml;
+        return m_nvml;
     }
 
     nvmlDevice_t NvapiAdapter::GetNvmlDevice() const {
-        if (!this->m_nvml.IsAvailable())
-            return nullptr;
-
         return m_nvmlDevice;
     }
 

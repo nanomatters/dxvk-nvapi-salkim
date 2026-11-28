@@ -10,7 +10,7 @@ namespace dxvk {
     class NvapiAdapter {
 
       public:
-        explicit NvapiAdapter(Vk& vk, Nvml& nvml, Com<IDXGIAdapter3> dxgiAdapter);
+        explicit NvapiAdapter(Vk& vk, Com<IDXGIAdapter3> dxgiAdapter);
         ~NvapiAdapter();
 
         struct MemoryInfo {
@@ -25,6 +25,7 @@ namespace dxvk {
         };
 
         bool Initialize(uint32_t index, std::vector<NvapiOutput*>& outputs);
+        void InitializeNvml(Nvml& nvml);
         [[nodiscard]] std::string GetDeviceName() const;
         [[nodiscard]] bool HasNvProprietaryDriver() const;
         [[nodiscard]] bool HasNvkDriver() const;
@@ -49,7 +50,7 @@ namespace dxvk {
 
       private:
         Vk& m_vk;
-        Nvml& m_nvml;
+        Nvml* m_nvml{};
         Com<IDXGIAdapter3> m_dxgiAdapter;
 
         std::set<std::string> m_vkExtensions;
