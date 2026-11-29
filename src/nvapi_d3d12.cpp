@@ -672,7 +672,7 @@ inline static bool IsThreadReorderingSupported(ID3D12Device* pDevice, std::optio
 
 static bool supportsClusters(ID3D12Device* device) {
     Com<ID3D12ClusterDevice> clusters;
-    return env::isD3d12NvShaderExtnEnabled() && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&clusters)));
+    return SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&clusters)));
 }
 
 NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingCaps(ID3D12Device* pDevice, NVAPI_D3D12_RAYTRACING_CAPS_TYPE type, void* pData, size_t dataSize) {
@@ -734,7 +734,7 @@ NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingCaps(ID3D12Device* pDevice, NVAPI_D3D12_
                 return InvalidArgument(n);
 
             Com<ID3D12PartitionedTlasDevice> ptlas;
-            supported = env::isD3d12NvShaderExtnEnabled() && SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&ptlas)));
+            supported = SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&ptlas)));
             *static_cast<NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAPS*>(pData) = supported
                 ? NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAP_STANDARD
                 : NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAP_NONE;
