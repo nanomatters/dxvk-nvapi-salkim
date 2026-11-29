@@ -80,3 +80,7 @@ enable_tests = get_option('enable_tests')
 if enable_tests and dxvk_cpu_family == 'x86_64' # compiling tests for x86 fails, dunno why...
   subdir('tests')
 endif
+
+if enable_tests
+  subdir('tests/clusters')
+endif
