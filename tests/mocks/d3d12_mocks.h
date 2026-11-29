@@ -59,7 +59,7 @@ class PrivateDataStore final {
     }
 };
 
-class ID3D12Vkd3dDevice : public ID3D12Device5, public ID3D12ClusterDevice, public ID3D12DXVKInteropDevice1 {};
+class ID3D12Vkd3dDevice : public ID3D12Device5, public ID3D12ClusterDevice, public ID3D12PartitionedTlasDevice, public ID3D12DXVKInteropDevice1 {};
 
 class D3D12Vkd3dDeviceMock final : public trompeloeil::mock_interface<ID3D12Vkd3dDevice> {
     PrivateDataStore m_store;
@@ -183,6 +183,7 @@ class D3D12Vkd3dDeviceMock final : public trompeloeil::mock_interface<ID3D12Vkd3
 
     IMPLEMENT_MOCK1(SetCreatePipelineStateFlagsNVAPI);
     IMPLEMENT_MOCK3(GetNvapiClusterRequirements);
+    IMPLEMENT_MOCK3(GetPartitionedTlasSizes);
 };
 
 class ID3D12Vkd3dGraphicsCommandList : public ID3D12GraphicsCommandList4, public ID3D12GraphicsCommandListExt2 {};
