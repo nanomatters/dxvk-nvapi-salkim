@@ -907,12 +907,25 @@ TEST_CASE("D3D12 methods succeed", "[.d3d12]") {
             REQUIRE(caps == NVAPI_D3D12_RAYTRACING_DISPLACEMENT_MICROMAP_CAP_NONE);
         }
 
-        SECTION("GetRaytracingCaps returns OK and claims that Cluster Operations is not supported") {
+        SECTION("Cluster operations are unavailable with an older D3D12 device") {
             REQUIRE(NvAPI_Initialize() == NVAPI_OK);
+            REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12ClusterDevice), _)).RETURN(E_NOINTERFACE);
 
             NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAPS caps{};
             REQUIRE(NvAPI_D3D12_GetRaytracingCaps(static_cast<ID3D12Device*>(&device), NVAPI_D3D12_RAYTRACING_CAPS_TYPE_CLUSTER_OPERATIONS, &caps, sizeof(caps)) == NVAPI_OK);
             REQUIRE(caps == NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_NONE);
+        }
+
+        SECTION("The cluster device exposes standard cluster operations") {
+            REQUIRE(NvAPI_Initialize() == NVAPI_OK);
+            REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12ClusterDevice), _))
+                .LR_SIDE_EFFECT(*_2 = static_cast<ID3D12ClusterDevice*>(&device))
+                .LR_SIDE_EFFECT(deviceRefCount++)
+                .RETURN(S_OK);
+            NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAPS caps{};
+            REQUIRE(NvAPI_D3D12_GetRaytracingCaps(static_cast<ID3D12Device*>(&device),
+                NVAPI_D3D12_RAYTRACING_CAPS_TYPE_CLUSTER_OPERATIONS, &caps, sizeof(caps)) == NVAPI_OK);
+            REQUIRE(caps == NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_STANDARD);
         }
 
         SECTION("GetRaytracingCaps returns OK and claims that Partitioned TLAS is not supported") {
@@ -2349,6 +2362,7 @@ TEST_CASE("D3D12 raytracing methods succeed", "[.d3d12]") {
     }
 
     SECTION("OMM entry points with current struct version do not return incompatible-struct-version") {
+        ALLOW_CALL(device, QueryInterface(__uuidof(ID3D12ClusterDevice), _)).RETURN(E_NOINTERFACE);
         {
             NVAPI_GET_RAYTRACING_OPACITY_MICROMAP_ARRAY_PREBUILD_INFO_PARAMS params{};
             params.version = NVAPI_GET_RAYTRACING_OPACITY_MICROMAP_ARRAY_PREBUILD_INFO_PARAMS_VER;
