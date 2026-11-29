@@ -928,12 +928,26 @@ TEST_CASE("D3D12 methods succeed", "[.d3d12]") {
             REQUIRE(caps == NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_STANDARD);
         }
 
-        SECTION("GetRaytracingCaps returns OK and claims that Partitioned TLAS is not supported") {
+        SECTION("Partitioned TLAS requires its own D3D12 device interface") {
             REQUIRE(NvAPI_Initialize() == NVAPI_OK);
+            REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12PartitionedTlasDevice), _)).RETURN(E_NOINTERFACE);
 
             NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAPS caps{};
             REQUIRE(NvAPI_D3D12_GetRaytracingCaps(static_cast<ID3D12Device*>(&device), NVAPI_D3D12_RAYTRACING_CAPS_TYPE_PARTITIONED_TLAS, &caps, sizeof(caps)) == NVAPI_OK);
             REQUIRE(caps == NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAP_NONE);
+        }
+
+        SECTION("Partitioned TLAS is advertised on a supporting D3D12 device") {
+            REQUIRE(NvAPI_Initialize() == NVAPI_OK);
+            REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12PartitionedTlasDevice), _))
+                .LR_SIDE_EFFECT(*_2 = static_cast<ID3D12PartitionedTlasDevice*>(&device))
+                .LR_SIDE_EFFECT(deviceRefCount++)
+                .RETURN(S_OK);
+
+            NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAPS caps{};
+            REQUIRE(NvAPI_D3D12_GetRaytracingCaps(static_cast<ID3D12Device*>(&device),
+                NVAPI_D3D12_RAYTRACING_CAPS_TYPE_PARTITIONED_TLAS, &caps, sizeof(caps)) == NVAPI_OK);
+            REQUIRE(caps == NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAP_STANDARD);
         }
 
         SECTION("GetRaytracingCaps returns OK and claims that Spheres is not supported") {
