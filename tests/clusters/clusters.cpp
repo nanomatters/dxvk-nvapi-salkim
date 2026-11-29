@@ -32,7 +32,7 @@ struct ClusterBuild {
     }
 };
 
-enum class Source { Vulkan, Upload, Compute, Indirect, Explicit, Templates };
+enum class Source { Vulkan, Upload, Compute, Indirect, Explicit, Templates, Partitioned };
 
 using Triangle = NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS;
 
@@ -295,6 +295,20 @@ static void run(Context& c, Source source, bool standardDxr = false) {
     }
     rb->Unmap(0, nullptr);
     if (!instance.AccelerationStructure) throw std::runtime_error("empty BLAS address");
+    if (source == Source::Partitioned) {
+        Resource initial, shifted;
+        buildClusteredPartitions(c, instance.AccelerationStructure, initial, shifted);
+        const UINT before[] = {ids[0], ids[1], UINT32_MAX};
+        const UINT after[] = {UINT32_MAX, ids[0], ids[1]};
+        auto traceClusters = [&](const Resource& scene, const UINT (&expected)[3], const char *name) {
+            auto output = c.scratch(sizeof(expected));
+            tracePipeline(c, scene, output, {cluster_pipeline, sizeof(cluster_pipeline)}, false);
+            checkHits(c, output, rb, expected, name);
+        };
+        traceClusters(initial, before, "Original clusters");
+        traceClusters(shifted, after, "Translated clusters");
+        return;
+    }
     instance.InstanceID = 7;
     instance.InstanceMask = 0xff;
     instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
@@ -343,6 +357,7 @@ int main(int argc, char **argv) try {
     bool standardDxr = argc == 2 && std::strcmp(argv[1], "--standard-dxr") == 0;
     bool ptlasUnavailable = argc == 2 && std::strcmp(argv[1], "--ptlas-unavailable") == 0;
     bool ptlas = ptlasUnavailable || (argc == 2 && std::strcmp(argv[1], "--ptlas") == 0);
+    bool clusteredPtlas = argc == 2 && std::strcmp(argv[1], "--clustered-ptlas") == 0;
     auto nv = LoadLibraryA(sizeof(void *) == 8 ? "nvapi64.dll" : "nvapi.dll");
     auto query = nv ? std::bit_cast<void *(__cdecl *)(unsigned)>(GetProcAddress(nv, "nvapi_QueryInterface")) : nullptr;
     if (!query) { std::printf("SKIP: nvapi_QueryInterface unavailable, Win32 error %lu\n", GetLastError()); return 77; }
@@ -369,13 +384,16 @@ int main(int argc, char **argv) try {
             break;
         }
     }
-    if (ptlas) {
+    if (ptlas || clusteredPtlas) {
         NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAPS support{};
         CHECK(caps(c.device.Get(), NVAPI_D3D12_RAYTRACING_CAPS_TYPE_PARTITIONED_TLAS, &support, sizeof(support)));
-        return testPartitionedTlas(c,
-            reinterpret_cast<decltype(&NvAPI_D3D12_GetRaytracingPartitionedTlasIndirectPrebuildInfo)>(query(0xcdfdc5f2)),
-            reinterpret_cast<decltype(&NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect)>(query(0x7cfc6fc3)),
-            support == NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAP_STANDARD, ptlasUnavailable);
+        c.partitionSizes = reinterpret_cast<decltype(c.partitionSizes)>(query(0xcdfdc5f2));
+        c.partitionBuild = reinterpret_cast<decltype(c.partitionBuild)>(query(0x7cfc6fc3));
+        bool available = support == NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAP_STANDARD;
+        if (ptlas)
+            return testPartitionedTlas(c, available, ptlasUnavailable);
+        if (!available) { std::puts("Partitioned TLAS unavailable"); return 77; }
+        if (!c.partitionSizes || !c.partitionBuild) throw std::runtime_error("advertised PTLAS entry points missing");
     }
     NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAPS support = {};
     CHECK(caps(c.device.Get(), NVAPI_D3D12_RAYTRACING_CAPS_TYPE_CLUSTER_OPERATIONS, &support, sizeof(support)));
@@ -437,8 +455,8 @@ int main(int argc, char **argv) try {
     invalid.pInfo = &sizes;
     if (c.sizes(c.device.Get(), &invalid) != NVAPI_INVALID_ARGUMENT)
         throw std::runtime_error("cluster with more than 256 triangles accepted");
-    if (standardDxr) {
-        run(c, Source::Upload, true);
+    if (standardDxr || clusteredPtlas) {
+        run(c, clusteredPtlas ? Source::Partitioned : Source::Upload, standardDxr);
         return 0;
     }
     ComPtr<ID3D12DXVKInteropDevice1> interop;

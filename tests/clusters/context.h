@@ -34,6 +34,9 @@ struct Context {
     decltype(&NvAPI_D3D12_GetRaytracingMultiIndirectClusterOperationRequirementsInfo) sizes;
     decltype(&NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation) execute;
 
+    decltype(&NvAPI_D3D12_GetRaytracingPartitionedTlasIndirectPrebuildInfo) partitionSizes = nullptr;
+    decltype(&NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect) partitionBuild = nullptr;
+
     Resource buffer(UINT64 size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, const void *data = nullptr) {
         D3D12_HEAP_PROPERTIES props = {};
         props.Type = heap;
@@ -116,5 +119,6 @@ struct Context {
 
 inline Address va(const Resource& resource) { return resource->GetGPUVirtualAddress(); }
 
-int testPartitionedTlas(Context& c, decltype(&NvAPI_D3D12_GetRaytracingPartitionedTlasIndirectPrebuildInfo) sizes,
-        decltype(&NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect) execute, bool supported, bool expectUnavailable);
+int testPartitionedTlas(Context& c, bool supported, bool expectUnavailable);
+
+void buildClusteredPartitions(Context& c, Address blas, Resource& initial, Resource& shifted);
