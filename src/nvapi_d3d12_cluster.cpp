@@ -127,7 +127,70 @@ namespace {
         return true;
     }
 
-    NvAPI_Status clusterStatus(std::string_view name, HRESULT hr, bool& logged) {
+    // GPU operation records are read directly by Vulkan. Both APIs use the
+    // same operation values, instance flags and address/stride pairs.
+    using PtlasOp = NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP;
+    using PtlasWrite = NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_ARG_WRITE_INSTANCE;
+    using PtlasUpdate = NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_ARG_UPDATE_INSTANCE;
+    using PtlasPartition = NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_ARG_WRITE_PARTITION;
+
+    static_assert(sizeof(PtlasOp) == sizeof(VkBuildPartitionedAccelerationStructureIndirectCommandNV));
+    static_assert(offsetof(PtlasOp, type) == offsetof(VkBuildPartitionedAccelerationStructureIndirectCommandNV, opType));
+    static_assert(offsetof(PtlasOp, count) == offsetof(VkBuildPartitionedAccelerationStructureIndirectCommandNV, argCount));
+    static_assert(offsetof(PtlasOp, data) == offsetof(VkBuildPartitionedAccelerationStructureIndirectCommandNV, argData));
+    static_assert(sizeof(PtlasOp::data) == sizeof(VkStridedDeviceAddressNV));
+    static_assert(offsetof(D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE, StrideInBytes) == offsetof(VkStridedDeviceAddressNV, strideInBytes));
+    static_assert(sizeof(PtlasWrite) == sizeof(VkPartitionedAccelerationStructureWriteInstanceDataNV));
+    static_assert(offsetof(PtlasWrite, userAABB) == offsetof(VkPartitionedAccelerationStructureWriteInstanceDataNV, explicitAABB));
+    static_assert(offsetof(PtlasWrite, instanceID) == offsetof(VkPartitionedAccelerationStructureWriteInstanceDataNV, instanceID));
+    static_assert(offsetof(PtlasWrite, instanceMask) == offsetof(VkPartitionedAccelerationStructureWriteInstanceDataNV, instanceMask));
+    static_assert(offsetof(PtlasWrite, instanceContributionToHitGroupIndex) == offsetof(VkPartitionedAccelerationStructureWriteInstanceDataNV, instanceContributionToHitGroupIndex));
+    static_assert(offsetof(PtlasWrite, instanceFlags) == offsetof(VkPartitionedAccelerationStructureWriteInstanceDataNV, instanceFlags));
+    static_assert(offsetof(PtlasWrite, instanceIndex) == offsetof(VkPartitionedAccelerationStructureWriteInstanceDataNV, instanceIndex));
+    static_assert(offsetof(PtlasWrite, partitionIndex) == offsetof(VkPartitionedAccelerationStructureWriteInstanceDataNV, partitionIndex));
+    static_assert(offsetof(PtlasWrite, accelerationStructure) == offsetof(VkPartitionedAccelerationStructureWriteInstanceDataNV, accelerationStructure));
+    static_assert(sizeof(PtlasUpdate) == sizeof(VkPartitionedAccelerationStructureUpdateInstanceDataNV));
+    static_assert(offsetof(PtlasUpdate, instanceContributionToHitGroupIndex) == offsetof(VkPartitionedAccelerationStructureUpdateInstanceDataNV, instanceContributionToHitGroupIndex));
+    static_assert(offsetof(PtlasUpdate, accelerationStructure) == offsetof(VkPartitionedAccelerationStructureUpdateInstanceDataNV, accelerationStructure));
+    static_assert(sizeof(PtlasPartition) == sizeof(VkPartitionedAccelerationStructureWritePartitionTranslationDataNV));
+    static_assert(offsetof(PtlasPartition, partitionTranslation) == offsetof(VkPartitionedAccelerationStructureWritePartitionTranslationDataNV, partitionTranslation));
+    static_assert(unsigned(NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_WRITE_INSTANCE) == VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_WRITE_INSTANCE_NV);
+    static_assert(unsigned(NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_UPDATE_INSTANCE) == VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_UPDATE_INSTANCE_NV);
+    static_assert(unsigned(NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_WRITE_PARTITION) == VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_WRITE_PARTITION_TRANSLATION_NV);
+    static_assert(unsigned(NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_PARTITION_INDEX_GLOBAL_PARTITION) == VK_PARTITIONED_ACCELERATION_STRUCTURE_PARTITION_INDEX_GLOBAL_NV);
+    static_assert(unsigned(NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE) == VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_TRIANGLE_FACING_CULL_DISABLE_BIT_NV);
+    static_assert(unsigned(NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE) == VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_TRIANGLE_FLIP_FACING_BIT_NV);
+    static_assert(unsigned(NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_INSTANCE_FLAG_FORCE_OPAQUE) == VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_FORCE_OPAQUE_BIT_NV);
+    static_assert(unsigned(NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_INSTANCE_FLAG_FORCE_NON_OPAQUE) == VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_FORCE_NO_OPAQUE_BIT_NV);
+    static_assert(unsigned(NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_INSTANCE_FLAG_ENABLE_EXPLICIT_AABB) == VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_ENABLE_EXPLICIT_BOUNDING_BOX_NV);
+
+    bool partitionedTlasInput(const NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_INPUTS& in,
+                             VkPartitionedAccelerationStructureInstancesInputNV& out, VkPartitionedAccelerationStructureFlagsNV& flags) {
+        constexpr auto fastTrace = NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_FLAG_FAST_TRACE;
+        constexpr auto fastBuild = NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_FLAG_FAST_BUILD;
+        constexpr auto translate = NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_FLAG_ENABLE_PARTITION_TRANSLATION;
+        constexpr unsigned limit = 1u << 24;
+        if ((in.flags & ~(fastTrace | fastBuild | translate)) || ((in.flags & fastTrace) && (in.flags & fastBuild)) ||
+            in.instanceCount > limit || in.maxInstancePerPartitionCount > limit ||
+            in.partitionCount > limit || in.maxInstanceInGlobalPartitionCount > limit)
+            return false;
+
+        out.sType = VK_STRUCTURE_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCES_INPUT_NV;
+        if (in.flags & fastTrace) out.flags |= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+        if (in.flags & fastBuild) out.flags |= VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
+        if (in.flags & translate) {
+            flags.sType = VK_STRUCTURE_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_FLAGS_NV;
+            flags.enablePartitionTranslation = VK_TRUE;
+            out.pNext = &flags;
+        }
+        out.instanceCount = in.instanceCount;
+        out.maxInstancePerPartitionCount = in.maxInstancePerPartitionCount;
+        out.partitionCount = in.partitionCount;
+        out.maxInstanceInGlobalPartitionCount = in.maxInstanceInGlobalPartitionCount;
+        return true;
+    }
+
+    NvAPI_Status buildStatus(std::string_view name, HRESULT hr, bool& logged) {
         if (hr == E_INVALIDARG) return InvalidArgument(name);
         if (hr == E_NOTIMPL) return NotSupported(name);
         if (hr == E_OUTOFMEMORY) return NVAPI_OUT_OF_MEMORY;
@@ -149,7 +212,7 @@ NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingMultiIndirectClusterOperationRequirement
         return NotSupported(n);
     ClusterInputs input;
     if (!input.decode(*params->pInput)) return InvalidArgument(n);
-    return clusterStatus(n, clusters->GetNvapiClusterRequirements(&input.info,
+    return buildStatus(n, clusters->GetNvapiClusterRequirements(&input.info,
         &params->pInfo->resultDataMaxSizeInBytes, &params->pInfo->scratchDataSizeInBytes), logged);
 }
 
@@ -195,5 +258,57 @@ NVAPI_FUNCTION NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(
         !region(cmd.dstAddressesArray, d.destinationAddressArray, 8, 8, count) ||
         !region(cmd.dstSizesArray, d.resultSizeArray, 4, 4, count))
         return InvalidArgument(n);
-    return clusterStatus(n, clusters->BuildNvapiClusters(&cmd), logged);
+    return buildStatus(n, clusters->BuildNvapiClusters(&cmd), logged);
+}
+
+NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingPartitionedTlasIndirectPrebuildInfo(
+    ID3D12Device5* device, const NVAPI_GET_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PREBUILD_INFO_PARAMS* params) {
+    static constexpr auto n = FUNC;
+    thread_local bool logged = false;
+    if (!nvapiAdapterRegistry) return ApiNotInitialized(n);
+    if (!device || !params) return InvalidPointer(n);
+    if (params->version != NVAPI_GET_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PREBUILD_INFO_PARAMS_VER1)
+        return IncompatibleStructVersion(n, params->version);
+    if (!params->pInput || !params->pInfo) return InvalidPointer(n);
+    Com<ID3D12PartitionedTlasDevice> ptlas;
+    if (!env::isD3d12NvShaderExtnEnabled() || FAILED(device->QueryInterface(IID_PPV_ARGS(&ptlas))))
+        return NotSupported(n);
+
+    VkPartitionedAccelerationStructureInstancesInputNV input{};
+    VkPartitionedAccelerationStructureFlagsNV flags{};
+    if (!partitionedTlasInput(*params->pInput, input, flags))
+        return InvalidArgument(n);
+    return buildStatus(n, ptlas->GetPartitionedTlasSizes(&input, &params->pInfo->resultDataMaxSizeInBytes,
+        &params->pInfo->scratchDataSizeInBytes), logged);
+}
+
+NVAPI_FUNCTION NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect(
+    ID3D12GraphicsCommandList4* list, const NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS* params) {
+    static constexpr auto n = FUNC;
+    thread_local bool logged = false;
+    if (!nvapiAdapterRegistry) return ApiNotInitialized(n);
+    if (!list || !params) return InvalidPointer(n);
+    if (params->version != NVAPI_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PARAMS_VER1)
+        return IncompatibleStructVersion(n, params->version);
+    if (!params->pDesc) return InvalidPointer(n);
+    Com<ID3D12PartitionedTlasCommandList> ptlas;
+    if (!env::isD3d12NvShaderExtnEnabled() || FAILED(list->QueryInterface(IID_PPV_ARGS(&ptlas))))
+        return NotSupported(n);
+
+    const auto& desc = *params->pDesc;
+    VkBuildPartitionedAccelerationStructureInfoNV cmd{};
+    VkPartitionedAccelerationStructureFlagsNV flags{};
+    if (!partitionedTlasInput(desc.inputs, cmd.input, flags) ||
+        !desc.destAccelerationStructureData || !desc.scratchAccelerationStructureData || !desc.indirectOps || !desc.indirectOpCount ||
+        ((desc.destAccelerationStructureData | desc.srcAccelerationStructureData | desc.scratchAccelerationStructureData) %
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT) ||
+        desc.indirectOps % alignof(PtlasOp) || desc.indirectOpCount % sizeof(NvU32))
+        return InvalidArgument(n);
+    cmd.sType = VK_STRUCTURE_TYPE_BUILD_PARTITIONED_ACCELERATION_STRUCTURE_INFO_NV;
+    cmd.srcAccelerationStructureData = desc.srcAccelerationStructureData;
+    cmd.dstAccelerationStructureData = desc.destAccelerationStructureData;
+    cmd.scratchData = desc.scratchAccelerationStructureData;
+    cmd.srcInfos = desc.indirectOps;
+    cmd.srcInfosCount = desc.indirectOpCount;
+    return buildStatus(n, ptlas->BuildPartitionedTlas(&cmd), logged);
 }
