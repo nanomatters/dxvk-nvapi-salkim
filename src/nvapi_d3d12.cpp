@@ -29,7 +29,8 @@ NVAPI_FUNCTION NvAPI_D3D12_IsNvShaderExtnOpCodeSupported(ID3D12Device* pDevice, 
     if (!device)
         return NoImplementation(n, alreadyLoggedNoImplementation);
 
-    if (env::isNvidiaRtxPathTracingSample()) {
+    const bool clusterOpcode = opCode >= NV_EXTN_OP_RT_GET_CLUSTER_ID && opCode <= NV_EXTN_OP_HIT_OBJECT_GET_CLUSTER_ID;
+    if (!clusterOpcode && env::isNvidiaRtxPathTracingSample()) {
         if (opCode == NV_EXTN_OP_SHFL) {
             // NVIDIA RTX Path Tracing sample queries NV_EXTN_OP_SHFL for detecting HLSL extension UAV support,
             // query NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD instead since we want it to detect SER support
@@ -666,6 +667,11 @@ inline static bool IsThreadReorderingSupported(ID3D12Device* pDevice, std::optio
     return adapter->GetReorderingHint() == VK_RAY_TRACING_INVOCATION_REORDER_MODE_REORDER_NV;
 }
 
+static bool supportsClusters(ID3D12Device* device) {
+    Com<ID3D12ClusterDevice> clusters;
+    return env::isD3d12NvShaderExtnEnabled() && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&clusters)));
+}
+
 NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingCaps(ID3D12Device* pDevice, NVAPI_D3D12_RAYTRACING_CAPS_TYPE type, void* pData, size_t dataSize) {
     static constexpr auto n = FUNC;
 
@@ -714,7 +720,10 @@ NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingCaps(ID3D12Device* pDevice, NVAPI_D3D12_
             if (dataSize != sizeof(NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAPS))
                 return InvalidArgument(n);
 
-            *static_cast<NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAPS*>(pData) = NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_NONE;
+            supported = supportsClusters(pDevice);
+            *static_cast<NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAPS*>(pData) = supported
+                ? NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_STANDARD
+                : NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_NONE;
             break;
 
         case NVAPI_D3D12_RAYTRACING_CAPS_TYPE_PARTITIONED_TLAS:
@@ -905,7 +914,8 @@ NVAPI_FUNCTION NvAPI_D3D12_SetCreatePipelineStateOptions(ID3D12Device5* pDevice,
 
     static constexpr auto supportedNvapiFlags =
         static_cast<NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS>(
-            NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_OMM_SUPPORT | NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_SPHERE_SUPPORT | NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_LSS_SUPPORT);
+            NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT | NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_OMM_SUPPORT |
+            NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_SPHERE_SUPPORT | NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_LSS_SUPPORT);
 
     if (pState->flags & ~supportedNvapiFlags)
         return NotSupported(n);
@@ -931,6 +941,12 @@ NVAPI_FUNCTION NvAPI_D3D12_SetCreatePipelineStateOptions(ID3D12Device5* pDevice,
             flags = static_cast<D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAG>(flags | D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_LSS_SUPPORT);
         else
             return NotSupported(n);
+    }
+
+    if (pState->flags & NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT) {
+        if (!supportsClusters(pDevice))
+            return NotSupported(n);
+        flags = static_cast<D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAG>(flags | D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT);
     }
 
     if (!device->SetCreatePipelineStateFlagsNVAPI(flags))
