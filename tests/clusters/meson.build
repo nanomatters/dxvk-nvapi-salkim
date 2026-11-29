@@ -29,6 +29,8 @@ if dxc.found()
   test('Partitioned TLAS unavailable', clusters, args : ['--ptlas-unavailable'], suite : 'hardware',
        env : ['DXVK_ENABLE_NVAPI=1', 'DXVK_NVAPI_D3D12_NV_SHADER_EXTN=1',
               'VKD3D_DISABLE_EXTENSIONS=VK_NV_partitioned_acceleration_structure'])
+  test('Trace clusters in a translated partition', clusters, args : ['--clustered-ptlas'], suite : 'hardware',
+       env : ['DXVK_ENABLE_NVAPI=1', 'DXVK_NVAPI_D3D12_NV_SHADER_EXTN=1'])
   test('Two ray tracing clusters', clusters, suite : 'hardware',
        env : ['DXVK_ENABLE_NVAPI=1', 'DXVK_NVAPI_D3D12_NV_SHADER_EXTN=1'])
   test('Cluster traversal without shader extensions', clusters, args : ['--standard-dxr'], suite : 'hardware',

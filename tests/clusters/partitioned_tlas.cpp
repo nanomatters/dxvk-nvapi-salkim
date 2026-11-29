@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <array>
 
-using Query = decltype(&NvAPI_D3D12_GetRaytracingPartitionedTlasIndirectPrebuildInfo);
 using Execute = decltype(&NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect);
 using Desc = NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_DESC;
 using Op = NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP;
@@ -90,7 +89,9 @@ static void trace(Context& c, ID3D12PipelineState* pipeline, ID3D12DescriptorHea
         throw std::runtime_error("partitioned TLAS traversal returned the wrong instances");
 }
 
-int testPartitionedTlas(Context& c, Query sizes, Execute execute, bool supported, bool expectUnavailable) {
+int testPartitionedTlas(Context& c, bool supported, bool expectUnavailable) {
+    auto sizes = c.partitionSizes;
+    auto execute = c.partitionBuild;
     if (!sizes || !execute) {
         if (supported) throw std::runtime_error("advertised PTLAS entry points missing");
         return expectUnavailable ? 0 : 77;
@@ -212,4 +213,39 @@ int testPartitionedTlas(Context& c, Query sizes, Execute execute, bool supported
     record(c, execute, desc, &translate, 1);
     trace(c, pipeline.Get(), heap.Get(), va(b), gpu, 1, {miss, 39, 17});
     return 0;
+}
+
+void buildClusteredPartitions(Context& c, Address blas, Resource& initial, Resource& shifted) {
+    Desc desc{};
+    desc.inputs.flags = NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_FLAG_ENABLE_PARTITION_TRANSLATION;
+    desc.inputs.instanceCount = desc.inputs.partitionCount = desc.inputs.maxInstancePerPartitionCount = 1;
+    NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PREBUILD_INFO info{};
+    NVAPI_GET_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PREBUILD_INFO_PARAMS query{
+        NVAPI_GET_BUILD_RAYTRACING_PARTITIONED_TLAS_INDIRECT_PREBUILD_INFO_PARAMS_VER, &desc.inputs, &info};
+    CHECK(c.partitionSizes(c.device.Get(), &query));
+    initial = buildBuffer(c, info.resultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    shifted = buildBuffer(c, info.resultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    auto scratch = buildBuffer(c, info.scratchDataSizeInBytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+    NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_ARG_WRITE_INSTANCE instance{};
+    instance.transform[0][0] = instance.transform[1][1] = instance.transform[2][2] = 1;
+    instance.instanceID = 7;
+    instance.instanceMask = 0xff;
+    instance.accelerationStructure = blas;
+    auto arg = c.upload(&instance, sizeof(instance));
+    using Translation = NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_ARG_WRITE_PARTITION;
+    Translation origins[] = {{0, {0, 0, 0}}, {0, {2, 0, 0}}};
+    auto partitions = c.upload(origins, sizeof(origins));
+    Op ops[] = {
+        {NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_WRITE_INSTANCE, 1, {va(arg), sizeof(instance)}},
+        {NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_WRITE_PARTITION, 1, {va(partitions), sizeof(Translation)}}};
+    desc.scratchAccelerationStructureData = va(scratch);
+    desc.destAccelerationStructureData = va(initial);
+    record(c, c.partitionBuild, desc, ops, 2);
+
+    desc.srcAccelerationStructureData = va(initial);
+    desc.destAccelerationStructureData = va(shifted);
+    Op move{NVAPI_D3D12_BUILD_RAYTRACING_PARTITIONED_TLAS_OP_WRITE_PARTITION, 1,
+            {va(partitions) + sizeof(Translation), sizeof(Translation)}};
+    record(c, c.partitionBuild, desc, &move, 1);
 }
