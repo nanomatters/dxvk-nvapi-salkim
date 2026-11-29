@@ -726,12 +726,17 @@ NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingCaps(ID3D12Device* pDevice, NVAPI_D3D12_
                 : NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_NONE;
             break;
 
-        case NVAPI_D3D12_RAYTRACING_CAPS_TYPE_PARTITIONED_TLAS:
+        case NVAPI_D3D12_RAYTRACING_CAPS_TYPE_PARTITIONED_TLAS: {
             if (dataSize != sizeof(NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAPS))
                 return InvalidArgument(n);
 
-            *static_cast<NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAPS*>(pData) = NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAP_NONE;
+            Com<ID3D12PartitionedTlasDevice> ptlas;
+            supported = env::isD3d12NvShaderExtnEnabled() && SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&ptlas)));
+            *static_cast<NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAPS*>(pData) = supported
+                ? NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAP_STANDARD
+                : NVAPI_D3D12_RAYTRACING_PARTITIONED_TLAS_CAP_NONE;
             break;
+        }
 
         case NVAPI_D3D12_RAYTRACING_CAPS_TYPE_SPHERES:
             if (dataSize != sizeof(NVAPI_D3D12_RAYTRACING_SPHERES_CAPS))
