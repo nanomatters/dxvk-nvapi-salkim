@@ -23,6 +23,7 @@ nvapi_src = files([
   'nvapi.cpp',
   'nvapi_d3d.cpp',
   'nvapi_d3d11.cpp',
+  'nvapi_d3d12_cluster.cpp',
   'nvapi_d3d12.cpp',
   'nvapi_disp.cpp',
   'nvapi_drs.cpp',
