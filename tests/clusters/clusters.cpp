@@ -2,7 +2,9 @@
 #include "context.h"
 #include "trace.h"
 #include "pipeline.h"
+#include "pipeline_dxr.h"
 #include "arguments.h"
+#include "nvShaderExtnEnums.h"
 
 struct ClusterBuild {
     Build desc = {};
@@ -121,8 +123,9 @@ static void nativeBlas(Context& c, const Build& desc) {
     FreeLibrary(module);
 }
 
-static void tracePipeline(Context& c, const Resource& scene, const Resource& output, bool allowAdditions) {
-    D3D12_DXIL_LIBRARY_DESC lib = {{cluster_pipeline, sizeof(cluster_pipeline)}, 0, nullptr};
+static void tracePipeline(Context& c, const Resource& scene, const Resource& output,
+        D3D12_SHADER_BYTECODE shader, bool allowAdditions) {
+    D3D12_DXIL_LIBRARY_DESC lib = {shader, 0, nullptr};
     D3D12_HIT_GROUP_DESC group = {};
     group.HitGroupExport = L"group";
     group.ClosestHitShaderImport = L"hit";
@@ -158,7 +161,7 @@ static void tracePipeline(Context& c, const Resource& scene, const Resource& out
     rays.RayGenerationShaderRecord = {va(table), D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES};
     rays.MissShaderTable = {va(table) + stride, stride, stride};
     rays.HitGroupTable = {va(table) + 2 * stride, stride, stride};
-    rays.Width = 2;
+    rays.Width = 3;
     rays.Height = rays.Depth = 1;
     c.list->SetComputeRootSignature(c.root.Get());
     c.list->SetComputeRootShaderResourceView(0, va(scene));
@@ -168,7 +171,27 @@ static void tracePipeline(Context& c, const Resource& scene, const Resource& out
     c.submit();
 }
 
-static void run(Context& c, Source source) {
+template <size_t N>
+static void checkHits(Context& c, const Resource& output, const Resource& readback,
+        const UINT (&expected)[N], const char *name) {
+    c.transition(output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    c.list->CopyBufferRegion(readback.Get(), 0, output.Get(), 0, sizeof(expected));
+    c.submit();
+    void *mapped;
+    CHECK(readback->Map(0, nullptr, &mapped));
+    UINT actual[N];
+    std::memcpy(actual, mapped, sizeof(actual));
+    readback->Unmap(0, nullptr);
+    for (size_t i = 0; i < N; i++) {
+        if (actual[i] != expected[i]) {
+            std::fprintf(stderr, "%s ray %zu returned %u, expected %u\n", name, i, actual[i], expected[i]);
+            throw std::runtime_error("wrong ray tracing result");
+        }
+    }
+    std::printf("%s passed\n", name);
+}
+
+static void run(Context& c, Source source, bool standardDxr = false) {
     const float vertices[2][9] = {{0,0,0, 1,0,0, 0,1,0}, {2,0,0, 3,0,0, 2,1,0}};
     const uint32_t indices[] = {0,1,2};
     const UINT ids[] = {17,39};
@@ -272,6 +295,7 @@ static void run(Context& c, Source source) {
     }
     rb->Unmap(0, nullptr);
     if (!instance.AccelerationStructure) throw std::runtime_error("empty BLAS address");
+    instance.InstanceID = 7;
     instance.InstanceMask = 0xff;
     instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
     auto instances = c.upload(&instance, sizeof(instance));
@@ -287,6 +311,13 @@ static void run(Context& c, Source source) {
     tlas.ScratchAccelerationStructureData = va(scratch);
     c.list->BuildRaytracingAccelerationStructure(&tlas, 0, nullptr);
     c.uavBarrier();
+    if (standardDxr) {
+        const UINT expected[] = {instance.InstanceID, instance.InstanceID, UINT32_MAX};
+        auto output = c.scratch(sizeof(expected));
+        tracePipeline(c, scene, output, {cluster_pipeline_dxr, sizeof(cluster_pipeline_dxr)}, false);
+        checkHits(c, output, rb, expected, "Standard DXR cluster traversal");
+        return;
+    }
     auto trace = c.pipeline(cluster_trace, sizeof(cluster_trace));
     auto output = c.scratch(sizeof(ids));
     c.list->SetComputeRootSignature(c.root.Get());
@@ -294,38 +325,22 @@ static void run(Context& c, Source source) {
     c.list->SetComputeRootShaderResourceView(0, va(scene));
     c.list->SetComputeRootUnorderedAccessView(1, va(output));
     c.list->Dispatch(1,1,1);
-    c.transition(output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    c.list->CopyBufferRegion(rb.Get(), 0, output.Get(), 0, sizeof(ids));
-    c.submit();
-    CHECK(rb->Map(0, nullptr, &mapped));
-    UINT actual[2];
-    std::memcpy(actual, mapped, sizeof(actual));
-    rb->Unmap(0, nullptr);
     const char *names[] = {"Vulkan control", "NVAPI upload", "GPU arguments",
             "Indirect GPU addresses", "Explicit destination and size", "Templates, instantiation and move"};
-    std::printf("%s: got %u, %u (expected %u, %u)\n", names[static_cast<unsigned>(source)],
-            actual[0], actual[1], ids[0], ids[1]);
-    if (std::memcmp(actual, ids, sizeof(ids))) throw std::runtime_error("wrong cluster IDs");
+    checkHits(c, output, rb, ids, names[static_cast<unsigned>(source)]);
 
     if (source != Source::Upload) return;
+    const UINT expected[] = {ids[0], ids[1], UINT32_MAX};
     for (bool allowAdditions : {false, true}) {
-        auto rtpsoOutput = c.scratch(sizeof(ids));
-        tracePipeline(c, scene, rtpsoOutput, allowAdditions);
-        c.transition(rtpsoOutput.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        c.list->CopyBufferRegion(rb.Get(), 0, rtpsoOutput.Get(), 0, sizeof(ids));
-        c.submit();
-        CHECK(rb->Map(0, nullptr, &mapped));
-        std::memcpy(actual, mapped, sizeof(actual));
-        rb->Unmap(0, nullptr);
-        std::printf("%s: got %u, %u (expected %u, %u)\n",
-                allowAdditions ? "Self-linked pipeline" : "Ray tracing pipeline",
-                actual[0], actual[1], ids[0], ids[1]);
-        if (std::memcmp(actual, ids, sizeof(ids))) throw std::runtime_error("wrong closest-hit cluster IDs");
+        auto rtpsoOutput = c.scratch(sizeof(expected));
+        tracePipeline(c, scene, rtpsoOutput, {cluster_pipeline, sizeof(cluster_pipeline)}, allowAdditions);
+        checkHits(c, rtpsoOutput, rb, expected, allowAdditions ? "Self-linked pipeline" : "Ray tracing pipeline");
     }
 }
 
 int main(int argc, char **argv) try {
     bool expectUnavailable = argc == 2 && std::strcmp(argv[1], "--expect-unavailable") == 0;
+    bool standardDxr = argc == 2 && std::strcmp(argv[1], "--standard-dxr") == 0;
     bool ptlasUnavailable = argc == 2 && std::strcmp(argv[1], "--ptlas-unavailable") == 0;
     bool ptlas = ptlasUnavailable || (argc == 2 && std::strcmp(argv[1], "--ptlas") == 0);
     auto nv = LoadLibraryA(sizeof(void *) == 8 ? "nvapi64.dll" : "nvapi.dll");
@@ -348,7 +363,7 @@ int main(int argc, char **argv) try {
         CHECK(hr);
         DXGI_ADAPTER_DESC1 desc;
         CHECK(adapter->GetDesc1(&desc));
-        if ((desc.VendorId == 0x10de || ptlasUnavailable) &&
+        if ((desc.VendorId == 0x10de || expectUnavailable || ptlasUnavailable) &&
             SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&c.device)))) {
             std::printf("D3D12 adapter %04x:%04x\n", desc.VendorId, desc.DeviceId);
             break;
@@ -365,8 +380,10 @@ int main(int argc, char **argv) try {
     NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAPS support = {};
     CHECK(caps(c.device.Get(), NVAPI_D3D12_RAYTRACING_CAPS_TYPE_CLUSTER_OPERATIONS, &support, sizeof(support)));
     c.sizes = reinterpret_cast<decltype(c.sizes)>(query(0x5c9163f4));
+    c.execute = reinterpret_cast<decltype(c.execute)>(query(0x67c798af));
     if (support != NVAPI_D3D12_RAYTRACING_CLUSTER_OPERATIONS_CAP_STANDARD) {
-        if (expectUnavailable && c.sizes) {
+        if (expectUnavailable && c.sizes && c.execute) {
+            c.init();
             Inputs input = {};
             input.type = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_BUILD_BLAS_FROM_CLAS;
             input.maxArgCount = 1;
@@ -374,19 +391,32 @@ int main(int argc, char **argv) try {
             NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO sizes = {};
             NVAPI_GET_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO_PARAMS params = {
                 NVAPI_GET_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO_PARAMS_VER, &input, &sizes};
-            if (c.sizes(c.device.Get(), &params) == NVAPI_OK)
-                throw std::runtime_error("unavailable cluster operation accepted a size query");
+            Build desc = {};
+            desc.inputs = input;
+            NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS build = {
+                NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_VER, &desc};
+            if (c.sizes(c.device.Get(), &params) != NVAPI_NOT_SUPPORTED ||
+                    c.execute(c.list.Get(), &build) != NVAPI_NOT_SUPPORTED)
+                throw std::runtime_error("unsupported device accepted a cluster operation");
         }
         std::puts("Cluster operations unavailable");
         return expectUnavailable ? 0 : 77;
     }
     if (expectUnavailable) throw std::runtime_error("CLAS advertised when disabled");
-    c.execute = reinterpret_cast<decltype(c.execute)>(query(0x67c798af));
     if (!c.sizes || !c.execute || !setSlot || !setOptions) throw std::runtime_error("advertised entry point missing");
     NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS options = {
         NVAPI_D3D12_SET_CREATE_PIPELINE_STATE_OPTIONS_PARAMS_VER, NVAPI_D3D12_PIPELINE_CREATION_STATE_FLAGS_ENABLE_CLUSTER_SUPPORT};
     CHECK(setOptions(c.device.Get(), &options));
-    CHECK(setSlot(c.device.Get(), 127, 0));
+    if (standardDxr) {
+        auto opcode = reinterpret_cast<decltype(&NvAPI_D3D12_IsNvShaderExtnOpCodeSupported)>(query(0x3dfacec8));
+        if (!opcode) throw std::runtime_error("shader opcode query unavailable");
+        bool supported = true;
+        CHECK(opcode(c.device.Get(), NV_EXTN_OP_RT_GET_CLUSTER_ID, &supported));
+        if (supported || setSlot(c.device.Get(), 127, 0) != NVAPI_NO_IMPLEMENTATION)
+            throw std::runtime_error("NVIDIA shader extensions enabled during standard DXR test");
+    } else {
+        CHECK(setSlot(c.device.Get(), 127, 0));
+    }
     c.init();
     NVAPI_GET_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO_PARAMS invalid = {};
     if (c.sizes(c.device.Get(), &invalid) != NVAPI_INCOMPATIBLE_STRUCT_VERSION)
@@ -407,6 +437,10 @@ int main(int argc, char **argv) try {
     invalid.pInfo = &sizes;
     if (c.sizes(c.device.Get(), &invalid) != NVAPI_INVALID_ARGUMENT)
         throw std::runtime_error("cluster with more than 256 triangles accepted");
+    if (standardDxr) {
+        run(c, Source::Upload, true);
+        return 0;
+    }
     ComPtr<ID3D12DXVKInteropDevice1> interop;
     if (SUCCEEDED(c.device.As(&interop))) run(c, Source::Vulkan);
     run(c, Source::Upload);
