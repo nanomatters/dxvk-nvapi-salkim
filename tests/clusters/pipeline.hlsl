@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-#define NV_SHADER_EXTN_SLOT u127
+#ifdef NV_SHADER_EXTN_SLOT
 #include "nvHLSLExtns.h"
+#endif
 
 RaytracingAccelerationStructure scene : register(t0);
 RWStructuredBuffer<uint> hits : register(u0);
@@ -23,7 +24,11 @@ void raygen()
 [shader("closesthit")]
 void hit(inout Payload payload, BuiltInTriangleIntersectionAttributes attrib)
 {
+#ifdef NV_SHADER_EXTN_SLOT
     payload.id = NvRtGetClusterID();
+#else
+    payload.id = InstanceID();
+#endif
 }
 
 [shader("miss")]
