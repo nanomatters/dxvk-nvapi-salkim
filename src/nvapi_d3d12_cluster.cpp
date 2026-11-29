@@ -2,7 +2,6 @@
 #include "nvapi_globals.h"
 #include "interfaces/vkd3d-proton_interfaces.h"
 #include "util/com_pointer.h"
-#include "util/util_env.h"
 #include "util/util_statuscode.h"
 #include <limits>
 
@@ -208,7 +207,7 @@ NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingMultiIndirectClusterOperationRequirement
         return IncompatibleStructVersion(n, params->version);
     if (!params->pInput || !params->pInfo) return InvalidPointer(n);
     Com<ID3D12ClusterDevice> clusters;
-    if (!env::isD3d12NvShaderExtnEnabled() || FAILED(device->QueryInterface(IID_PPV_ARGS(&clusters))))
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&clusters))))
         return NotSupported(n);
     ClusterInputs input;
     if (!input.decode(*params->pInput)) return InvalidArgument(n);
@@ -226,7 +225,7 @@ NVAPI_FUNCTION NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(
         return IncompatibleStructVersion(n, params->version);
     if (!params->pDesc) return InvalidPointer(n);
     Com<ID3D12ClusterCommandList> clusters;
-    if (!env::isD3d12NvShaderExtnEnabled() || FAILED(list->QueryInterface(IID_PPV_ARGS(&clusters))))
+    if (FAILED(list->QueryInterface(IID_PPV_ARGS(&clusters))))
         return NotSupported(n);
 
     const auto& d = *params->pDesc;
@@ -271,7 +270,7 @@ NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingPartitionedTlasIndirectPrebuildInfo(
         return IncompatibleStructVersion(n, params->version);
     if (!params->pInput || !params->pInfo) return InvalidPointer(n);
     Com<ID3D12PartitionedTlasDevice> ptlas;
-    if (!env::isD3d12NvShaderExtnEnabled() || FAILED(device->QueryInterface(IID_PPV_ARGS(&ptlas))))
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&ptlas))))
         return NotSupported(n);
 
     VkPartitionedAccelerationStructureInstancesInputNV input{};
@@ -292,7 +291,7 @@ NVAPI_FUNCTION NvAPI_D3D12_BuildRaytracingPartitionedTlasIndirect(
         return IncompatibleStructVersion(n, params->version);
     if (!params->pDesc) return InvalidPointer(n);
     Com<ID3D12PartitionedTlasCommandList> ptlas;
-    if (!env::isD3d12NvShaderExtnEnabled() || FAILED(list->QueryInterface(IID_PPV_ARGS(&ptlas))))
+    if (FAILED(list->QueryInterface(IID_PPV_ARGS(&ptlas))))
         return NotSupported(n);
 
     const auto& desc = *params->pDesc;
