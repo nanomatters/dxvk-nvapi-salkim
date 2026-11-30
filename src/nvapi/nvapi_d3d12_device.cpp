@@ -215,7 +215,8 @@ namespace dxvk {
         if (!m_supportsNvShaderExtn)
             return E_NOTIMPL;
 
-        if (localThread) {
+        const auto hr = m_vkd3dDevice->SetNvShaderExtnSlotSpace(uavSlot, uavSpace, localThread);
+        if (SUCCEEDED(hr) && localThread) {
             LARGE_INTEGER count;
             QueryPerformanceCounter(&count);
 
@@ -225,7 +226,7 @@ namespace dxvk {
                 NvShaderExtnSlotSpace{.timestamp = count.QuadPart, .uavSlot = uavSlot, .uavSpace = uavSpace});
         }
 
-        return m_vkd3dDevice->SetNvShaderExtnSlotSpace(uavSlot, uavSpace, localThread);
+        return hr;
     }
 
     NvapiD3d12Device::NvShaderExtnSlotSpace NvapiD3d12Device::GetThreadLocalNvShaderExtnSlotSpace() const {
