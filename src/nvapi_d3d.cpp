@@ -1,6 +1,7 @@
 #include "nvapi_private.h"
 #include "nvapi_globals.h"
 #include "nvapi/nvapi_d3d_low_latency_device.h"
+#include "nvapi/nvapi_d3d11_vrs.h"
 #include "util/util_statuscode.h"
 #include "util/util_env.h"
 
@@ -150,7 +151,8 @@ NVAPI_FUNCTION NvAPI_D3D1x_GetGraphicsCapabilities(IUnknown* pDevice, NvU32 stru
             auto pGraphicsCapsV1 = reinterpret_cast<NV_D3D1x_GRAPHICS_CAPS_V1*>(pGraphicsCaps);
             *pGraphicsCapsV1 = {};
             pGraphicsCapsV1->bExclusiveScissorRectsSupported = 0;
-            pGraphicsCapsV1->bVariablePixelRateShadingSupported = 0;
+            auto vrs = GetVrsDeviceContext(pDevice);
+            pGraphicsCapsV1->bVariablePixelRateShadingSupported = vrs != nullptr && vrs->SupportsShadingRateImage();
             break;
         }
         case NV_D3D1x_GRAPHICS_CAPS_VER2:
@@ -162,7 +164,10 @@ NVAPI_FUNCTION NvAPI_D3D1x_GetGraphicsCapabilities(IUnknown* pDevice, NvU32 stru
             pGraphicsCaps->majorSMVersion = 0;
             pGraphicsCaps->minorSMVersion = 0;
             pGraphicsCaps->bExclusiveScissorRectsSupported = 0;
-            pGraphicsCaps->bVariablePixelRateShadingSupported = 0;
+            {
+                auto vrs = GetVrsDeviceContext(pDevice);
+                pGraphicsCaps->bVariablePixelRateShadingSupported = vrs != nullptr && vrs->SupportsShadingRateImage();
+            }
             break;
         default:
             return IncompatibleStructVersion(n, structVersion);
