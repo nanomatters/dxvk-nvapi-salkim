@@ -520,6 +520,49 @@ NVAPI_FUNCTION NvAPI_D3D12_IsFatbinPTXSupported(ID3D12Device* pDevice, bool* isS
     return Ok(str::format(n, "(", *isSupported ? "Supported" : "Unsupported", ")"), alreadyLoggedOk);
 }
 
+NVAPI_FUNCTION NvAPI_D3D12_CreateComputePipelineState(ID3D12Device* pDevice, const D3D12_COMPUTE_PIPELINE_STATE_DESC* pPSODesc, NvU32 numExtensions, const NVAPI_D3D12_PSO_EXTENSION_DESC** ppExtensions, ID3D12PipelineState** ppPSO) {
+    static constexpr auto n = FUNC;
+    thread_local bool alreadyLoggedOk = false;
+
+    if (log::tracing())
+        log::trace(n, log::fmt::ptr(pDevice), log::fmt::ptr(pPSODesc), numExtensions, log::fmt::ptr(ppExtensions), log::fmt::ptr(ppPSO));
+
+    if (!ppPSO)
+        return InvalidArgument(n);
+    *ppPSO = nullptr;
+    if (!pDevice || !pPSODesc || (numExtensions && !ppExtensions))
+        return InvalidArgument(n);
+
+    HRESULT hr;
+    if (!numExtensions) {
+        hr = pDevice->CreateComputePipelineState(pPSODesc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(ppPSO));
+    } else {
+        const auto* extension = ppExtensions[0];
+        if (!extension)
+            return InvalidArgument(n);
+        if (extension->baseVersion != NV_PSO_EXTENSION_DESC_VER_1)
+            return IncompatibleStructVersion(n, extension->baseVersion);
+        if (numExtensions != 1 || extension->psoExtension != NV_PSO_SET_SHADER_EXTENSION_SLOT_AND_SPACE)
+            return NotSupported(n);
+
+        auto slot = static_cast<const NVAPI_D3D12_PSO_SET_SHADER_EXTENSION_SLOT_DESC*>(extension);
+        if (slot->version != NV_SET_SHADER_EXTENSION_SLOT_DESC_VER_1)
+            return IncompatibleStructVersion(n, slot->version);
+
+        Com<ID3D12NvShaderPipelineDevice> device;
+        if (!env::isD3d12NvShaderExtnEnabled() || FAILED(pDevice->QueryInterface(&device)))
+            return NoImplementation(n);
+
+        hr = device->CreateComputePipelineStateWithSlot(pPSODesc, slot->uavSlot, slot->registerSpace, ppPSO);
+    }
+
+    if (hr == E_INVALIDARG)
+        return InvalidArgument(n);
+    if (FAILED(hr))
+        return Error(n);
+    return Ok(n, alreadyLoggedOk);
+}
+
 inline static bool CreateGraphicsPipelineState(ID3D12Device* device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pipelineStateDescription, bool enableDepthBounds, ID3D12PipelineState** pipelineState) {
     if (!enableDepthBounds)
         return SUCCEEDED(device->CreateGraphicsPipelineState(pipelineStateDescription, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(pipelineState)));
