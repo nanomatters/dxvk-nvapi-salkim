@@ -180,6 +180,12 @@ ID3D12DeviceExt5 : public ID3D12DeviceExt4 {
     virtual BOOL STDMETHODCALLTYPE SetCreatePipelineStateFlagsNVAPI(D3D12_VK_EXT_PIPELINE_CREATION_STATE_FLAG pipeline_state_flags) = 0;
 };
 
+MIDL_INTERFACE("4eb14a2b-be9c-4516-8573-b6e8456e2b69")
+ID3D12NvShaderPipelineDevice : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE CreateComputePipelineStateWithSlot(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
+        UINT slot, UINT space, ID3D12PipelineState** pipelineState) = 0;
+};
+
 MIDL_INTERFACE("6ee5782a-65db-4f4e-b1ed-5262273f7e42")
 ID3D12PartitionedTlasDevice : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetPartitionedTlasSizes(const VkPartitionedAccelerationStructureInstancesInputNV *input, UINT64 *resultSize, UINT64 *scratchSize) = 0;
@@ -317,6 +323,7 @@ __CRT_UUID_DECL(ID3D12DeviceExt1, 0x099a73fd, 0x2199, 0x4f45, 0xbf, 0x48, 0x0e, 
 __CRT_UUID_DECL(ID3D12DeviceExt2, 0xe859c4ac, 0xba8f, 0x41c4, 0x8e, 0xac, 0x11, 0x37, 0xfd, 0xe6, 0x15, 0x8d);
 __CRT_UUID_DECL(ID3D12DeviceExt3, 0x3aefa75c, 0xc9f3, 0x4b7f, 0xa1, 0x80, 0x5d, 0xf6, 0x95, 0xd0, 0x83, 0xbf);
 __CRT_UUID_DECL(ID3D12DeviceExt4, 0xa91b5617, 0xa06a, 0x4d6f, 0xb4, 0x37, 0x03, 0xeb, 0xbe, 0xf9, 0x14, 0x15);
+__CRT_UUID_DECL(ID3D12NvShaderPipelineDevice, 0x4eb14a2b, 0xbe9c, 0x4516, 0x85, 0x73, 0xb6, 0xe8, 0x45, 0x6e, 0x2b, 0x69);
 __CRT_UUID_DECL(ID3D12PartitionedTlasDevice, 0x6ee5782a, 0x65db, 0x4f4e, 0xb1, 0xed, 0x52, 0x62, 0x27, 0x3f, 0x7e, 0x42);
 __CRT_UUID_DECL(ID3D12ClusterDevice, 0xdd310f2d, 0x650e, 0x4ff9, 0xb8, 0xbd, 0x4a, 0x3e, 0x52, 0x96, 0x2c, 0xc5);
 __CRT_UUID_DECL(ID3D12DeviceExt5, 0xe51323f6, 0x3541, 0x4ddf, 0x89, 0x4d, 0x8a, 0x8c, 0x70, 0xe3, 0xe4, 0x27);
