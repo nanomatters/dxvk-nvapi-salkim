@@ -3,8 +3,99 @@
 #include "mocks/d3d_mocks.h"
 #include "mocks/d3d12_mocks.h"
 #include "nvapi/default_test_environment.h"
+#include <directx/d3dx12_pipeline_state_stream.h>
 
 using namespace trompeloeil;
+
+namespace {
+    void CheckDepthBoundsPipelineStream(const D3D12_PIPELINE_STATE_STREAM_DESC& stream, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& original) {
+        struct Parser : CD3DX12_PIPELINE_STATE_STREAM_PARSE_HELPER {
+            unsigned depthStencil1Count = 0;
+
+            void DepthStencilState1Cb(const D3D12_DEPTH_STENCIL_DESC1& depthStencil) override {
+                depthStencil1Count++;
+                CD3DX12_PIPELINE_STATE_STREAM_PARSE_HELPER::DepthStencilState1Cb(depthStencil);
+            }
+        } parser;
+
+        REQUIRE(D3DX12ParsePipelineStream(stream, &parser) == S_OK);
+        REQUIRE(parser.depthStencil1Count == 1);
+        REQUIRE(static_cast<const D3D12_DEPTH_STENCIL_DESC1&>(parser.PipelineStream.DepthStencilState).DepthBoundsTestEnable == TRUE);
+
+        const auto parsed = parser.PipelineStream.GraphicsDescV0();
+        REQUIRE(parsed.pRootSignature == original.pRootSignature);
+        const D3D12_SHADER_BYTECODE parsedShaders[] = {parsed.VS, parsed.PS, parsed.DS, parsed.HS, parsed.GS};
+        const D3D12_SHADER_BYTECODE originalShaders[] = {original.VS, original.PS, original.DS, original.HS, original.GS};
+        for (unsigned i = 0; i < 5; i++) {
+            REQUIRE(parsedShaders[i].pShaderBytecode == originalShaders[i].pShaderBytecode);
+            REQUIRE(parsedShaders[i].BytecodeLength == originalShaders[i].BytecodeLength);
+        }
+        REQUIRE(parsed.StreamOutput.pSODeclaration == original.StreamOutput.pSODeclaration);
+        REQUIRE(parsed.StreamOutput.NumEntries == original.StreamOutput.NumEntries);
+        REQUIRE(parsed.StreamOutput.pBufferStrides == original.StreamOutput.pBufferStrides);
+        REQUIRE(parsed.StreamOutput.NumStrides == original.StreamOutput.NumStrides);
+        REQUIRE(parsed.StreamOutput.RasterizedStream == original.StreamOutput.RasterizedStream);
+        REQUIRE(parsed.BlendState.AlphaToCoverageEnable == original.BlendState.AlphaToCoverageEnable);
+        REQUIRE(parsed.BlendState.IndependentBlendEnable == original.BlendState.IndependentBlendEnable);
+        for (unsigned i = 0; i < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; i++) {
+            const auto& a = parsed.BlendState.RenderTarget[i];
+            const auto& b = original.BlendState.RenderTarget[i];
+            REQUIRE(a.BlendEnable == b.BlendEnable);
+            REQUIRE(a.LogicOpEnable == b.LogicOpEnable);
+            REQUIRE(a.SrcBlend == b.SrcBlend);
+            REQUIRE(a.DestBlend == b.DestBlend);
+            REQUIRE(a.BlendOp == b.BlendOp);
+            REQUIRE(a.SrcBlendAlpha == b.SrcBlendAlpha);
+            REQUIRE(a.DestBlendAlpha == b.DestBlendAlpha);
+            REQUIRE(a.BlendOpAlpha == b.BlendOpAlpha);
+            REQUIRE(a.LogicOp == b.LogicOp);
+            REQUIRE(a.RenderTargetWriteMask == b.RenderTargetWriteMask);
+            REQUIRE(parsed.RTVFormats[i] == original.RTVFormats[i]);
+        }
+        REQUIRE(parsed.SampleMask == original.SampleMask);
+        const auto& a = parsed.RasterizerState;
+        const auto& b = original.RasterizerState;
+        REQUIRE(a.FillMode == b.FillMode);
+        REQUIRE(a.CullMode == b.CullMode);
+        REQUIRE(a.FrontCounterClockwise == b.FrontCounterClockwise);
+        REQUIRE(a.DepthBias == b.DepthBias);
+        REQUIRE(a.DepthBiasClamp == b.DepthBiasClamp);
+        REQUIRE(a.SlopeScaledDepthBias == b.SlopeScaledDepthBias);
+        REQUIRE(a.DepthClipEnable == b.DepthClipEnable);
+        REQUIRE(a.MultisampleEnable == b.MultisampleEnable);
+        REQUIRE(a.AntialiasedLineEnable == b.AntialiasedLineEnable);
+        REQUIRE(a.ForcedSampleCount == b.ForcedSampleCount);
+        REQUIRE(a.ConservativeRaster == b.ConservativeRaster);
+        const auto& c = parsed.DepthStencilState;
+        const auto& d = original.DepthStencilState;
+        REQUIRE(c.DepthEnable == d.DepthEnable);
+        REQUIRE(c.DepthWriteMask == d.DepthWriteMask);
+        REQUIRE(c.DepthFunc == d.DepthFunc);
+        REQUIRE(c.StencilEnable == d.StencilEnable);
+        REQUIRE(c.StencilReadMask == d.StencilReadMask);
+        REQUIRE(c.StencilWriteMask == d.StencilWriteMask);
+        const D3D12_DEPTH_STENCILOP_DESC parsedFaces[] = {c.FrontFace, c.BackFace};
+        const D3D12_DEPTH_STENCILOP_DESC originalFaces[] = {d.FrontFace, d.BackFace};
+        for (unsigned i = 0; i < 2; i++) {
+            REQUIRE(parsedFaces[i].StencilFailOp == originalFaces[i].StencilFailOp);
+            REQUIRE(parsedFaces[i].StencilDepthFailOp == originalFaces[i].StencilDepthFailOp);
+            REQUIRE(parsedFaces[i].StencilPassOp == originalFaces[i].StencilPassOp);
+            REQUIRE(parsedFaces[i].StencilFunc == originalFaces[i].StencilFunc);
+        }
+        REQUIRE(parsed.InputLayout.pInputElementDescs == original.InputLayout.pInputElementDescs);
+        REQUIRE(parsed.InputLayout.NumElements == original.InputLayout.NumElements);
+        REQUIRE(parsed.IBStripCutValue == original.IBStripCutValue);
+        REQUIRE(parsed.PrimitiveTopologyType == original.PrimitiveTopologyType);
+        REQUIRE(parsed.NumRenderTargets == original.NumRenderTargets);
+        REQUIRE(parsed.DSVFormat == original.DSVFormat);
+        REQUIRE(parsed.SampleDesc.Count == original.SampleDesc.Count);
+        REQUIRE(parsed.SampleDesc.Quality == original.SampleDesc.Quality);
+        REQUIRE(parsed.NodeMask == original.NodeMask);
+        REQUIRE(parsed.CachedPSO.pCachedBlob == original.CachedPSO.pCachedBlob);
+        REQUIRE(parsed.CachedPSO.CachedBlobSizeInBytes == original.CachedPSO.CachedBlobSizeInBytes);
+        REQUIRE(parsed.Flags == original.Flags);
+    }
+}
 
 // previous version of this structure before the union gained a new dmmTriangles member in R535
 typedef struct _NVAPI_D3D12_RAYTRACING_GEOMETRY_DESC_EX_R520 {
@@ -443,43 +534,151 @@ TEST_CASE("D3D12 methods succeed", "[.d3d12]") {
         }
     }
 
-    SECTION("CreateGraphicsPipelineState succeeds") {
-        SECTION("CreateGraphicsPipelineState for SetDepthBounds returns OK") {
-            // See https://developer.nvidia.com/unlocking-gpu-intrinsics-hlsl how to use NvAPI_D3D12_CreateGraphicsPipelineState
-            auto desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC{};
-            NVAPI_D3D12_PSO_ENABLE_DEPTH_BOUND_TEST_DESC_V1 extensionDesc{};
-            extensionDesc.baseVersion = NV_PSO_EXTENSION_DESC_VER_1;
-            extensionDesc.psoExtension = NV_PSO_ENABLE_DEPTH_BOUND_TEST_EXTENSION;
-            extensionDesc.version = NV_ENABLE_DEPTH_BOUND_TEST_PSO_EXTENSION_DESC_VER;
-            extensionDesc.EnableDBT = true;
-            const NVAPI_D3D12_PSO_EXTENSION_DESC* extensions[] = {&extensionDesc};
-            ID3D12PipelineState* pipelineState = nullptr;
-            REQUIRE_CALL(device, CreateGraphicsPipelineState(&desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&pipelineState)))
+    SECTION("CreateGraphicsPipelineState depth-bounds extension") {
+        auto desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC{};
+        NVAPI_D3D12_PSO_ENABLE_DEPTH_BOUND_TEST_DESC extensionDesc{};
+        extensionDesc.baseVersion = NV_PSO_EXTENSION_DESC_VER;
+        extensionDesc.psoExtension = NV_PSO_ENABLE_DEPTH_BOUND_TEST_EXTENSION;
+        extensionDesc.version = NV_ENABLE_DEPTH_BOUND_TEST_PSO_EXTENSION_DESC_VER;
+        extensionDesc.EnableDBT = true;
+        const NVAPI_D3D12_PSO_EXTENSION_DESC* extensions[] = {&extensionDesc};
+        ID3D12PipelineState* pipelineState = nullptr;
+
+        SECTION("enabled extension submits a complete depth-stencil1 pipeline stream") {
+            const char shaderBytecode[] = "shader bytecode";
+            const char cachedBlob[] = "cached pipeline";
+            const D3D12_SO_DECLARATION_ENTRY soDeclaration[] = {{1, "TEXCOORD", 2, 1, 3, 0}};
+            const UINT strides[] = {16, 24};
+            const D3D12_INPUT_ELEMENT_DESC inputElements[] = {{"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 4, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+            desc.pRootSignature = reinterpret_cast<ID3D12RootSignature*>(uintptr_t(1));
+            desc.VS = {shaderBytecode, 2};
+            desc.PS = {shaderBytecode + 1, 3};
+            desc.DS = {shaderBytecode + 2, 4};
+            desc.HS = {shaderBytecode + 3, 5};
+            desc.GS = {shaderBytecode + 4, 6};
+            desc.StreamOutput = {soDeclaration, 1, strides, 2, 1};
+            desc.BlendState.AlphaToCoverageEnable = TRUE;
+            desc.BlendState.IndependentBlendEnable = TRUE;
+            for (unsigned i = 0; i < D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; i++) {
+                desc.BlendState.RenderTarget[i] = {TRUE, TRUE, D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_SUBTRACT, D3D12_BLEND_DEST_ALPHA, D3D12_BLEND_INV_DEST_ALPHA, D3D12_BLEND_OP_MAX, D3D12_LOGIC_OP_XOR, static_cast<UINT8>(i + 1)};
+                desc.RTVFormats[i] = i % 2 ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+            }
+            desc.SampleMask = 0x12345678;
+            desc.RasterizerState = {D3D12_FILL_MODE_WIREFRAME, D3D12_CULL_MODE_FRONT, TRUE, 5, 0.25f, 0.75f, TRUE, TRUE, TRUE, 4, D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON};
+            desc.DepthStencilState = {GENERATE(FALSE, TRUE), D3D12_DEPTH_WRITE_MASK_ALL, D3D12_COMPARISON_FUNC_GREATER_EQUAL, TRUE, 0x37, 0x73,
+                {D3D12_STENCIL_OP_REPLACE, D3D12_STENCIL_OP_INCR, D3D12_STENCIL_OP_DECR, D3D12_COMPARISON_FUNC_EQUAL},
+                {D3D12_STENCIL_OP_ZERO, D3D12_STENCIL_OP_INVERT, D3D12_STENCIL_OP_INCR_SAT, D3D12_COMPARISON_FUNC_NOT_EQUAL}};
+            desc.InputLayout = {inputElements, 1};
+            desc.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF;
+            desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+            desc.NumRenderTargets = D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
+            desc.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+            desc.SampleDesc = {4, 2};
+            desc.NodeMask = 2;
+            desc.CachedPSO = {cachedBlob, sizeof(cachedBlob)};
+            desc.Flags = D3D12_PIPELINE_STATE_FLAG_TOOL_DEBUG;
+            auto expectedPipeline = reinterpret_cast<ID3D12PipelineState*>(uintptr_t(2));
+
+            REQUIRE_CALL(device, CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, _, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS2)))
+                .LR_SIDE_EFFECT(static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS2*>(_2)->DepthBoundsTestSupported = TRUE)
+                .RETURN(S_OK);
+            REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12Device2), _))
+                .LR_SIDE_EFFECT(*_2 = static_cast<ID3D12Device2*>(&device))
+                .LR_SIDE_EFFECT(deviceRefCount++)
+                .RETURN(S_OK);
+            FORBID_CALL(device, CreateGraphicsPipelineState(_, _, _));
+            REQUIRE_CALL(device, CreatePipelineState(_, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&pipelineState)))
+                .LR_SIDE_EFFECT(CheckDepthBoundsPipelineStream(*_1, desc))
+                .LR_SIDE_EFFECT(*_3 = expectedPipeline)
                 .RETURN(S_OK);
 
             REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) == NVAPI_OK);
+            REQUIRE(pipelineState == expectedPipeline);
+            REQUIRE(deviceRefCount == 0);
         }
 
-        SECTION("CreateGraphicsPipelineState with unknown struct version returns incompatible-struct-version") {
-            auto desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC{};
-            NVAPI_D3D12_PSO_ENABLE_DEPTH_BOUND_TEST_DESC extensionDesc;
+        SECTION("disabled extension keeps the legacy pipeline path without requiring depth bounds") {
+            extensionDesc.EnableDBT = false;
+            FORBID_CALL(device, CheckFeatureSupport(_, _, _));
+            FORBID_CALL(device, QueryInterface(__uuidof(ID3D12Device2), _));
+            FORBID_CALL(device, CreatePipelineState(_, _, _));
+            REQUIRE_CALL(device, CreateGraphicsPipelineState(&desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&pipelineState)))
+                .RETURN(S_OK);
+            REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) == NVAPI_OK);
+        }
+
+        SECTION("unknown base version returns incompatible-struct-version") {
             extensionDesc.baseVersion = NV_PSO_EXTENSION_DESC_VER_1 + 1;
-            const NVAPI_D3D12_PSO_EXTENSION_DESC* extensions[] = {&extensionDesc};
-            ID3D12PipelineState* pipelineState = nullptr;
             REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) == NVAPI_INCOMPATIBLE_STRUCT_VERSION);
         }
 
-        SECTION("CreateGraphicsPipelineState with current struct version returns not incompatible-struct-version") {
-            // This test should fail when a header update provides a newer not yet implemented struct version
-            ALLOW_CALL(device, CreateGraphicsPipelineState(_, _, _))
-                .RETURN(S_OK);
+        SECTION("unknown depth-bounds descriptor version returns incompatible-struct-version") {
+            extensionDesc.version = NV_ENABLE_DEPTH_BOUND_TEST_PSO_EXTENSION_DESC_VER_1 + 1;
+            REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) == NVAPI_INCOMPATIBLE_STRUCT_VERSION);
+        }
 
-            auto desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC{};
-            NVAPI_D3D12_PSO_ENABLE_DEPTH_BOUND_TEST_DESC extensionDesc;
-            extensionDesc.baseVersion = NV_PSO_EXTENSION_DESC_VER;
-            const NVAPI_D3D12_PSO_EXTENSION_DESC* extensions[] = {&extensionDesc};
-            ID3D12PipelineState* pipelineState = nullptr;
-            REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) != NVAPI_INCOMPATIBLE_STRUCT_VERSION);
+        SECTION("missing or failing depth-bounds feature support returns not-supported") {
+            auto featureResult = GENERATE(S_OK, E_INVALIDARG);
+            REQUIRE_CALL(device, CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, _, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS2)))
+                .RETURN(featureResult);
+            FORBID_CALL(device, QueryInterface(__uuidof(ID3D12Device2), _));
+            FORBID_CALL(device, CreateGraphicsPipelineState(_, _, _));
+            FORBID_CALL(device, CreatePipelineState(_, _, _));
+            REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) == NVAPI_NOT_SUPPORTED);
+        }
+
+        SECTION("missing device2 interface returns not-supported") {
+            REQUIRE_CALL(device, CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, _, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS2)))
+                .LR_SIDE_EFFECT(static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS2*>(_2)->DepthBoundsTestSupported = TRUE)
+                .RETURN(S_OK);
+            REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12Device2), _))
+                .RETURN(E_NOINTERFACE);
+            FORBID_CALL(device, CreateGraphicsPipelineState(_, _, _));
+            FORBID_CALL(device, CreatePipelineState(_, _, _));
+            REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) == NVAPI_NOT_SUPPORTED);
+        }
+
+        SECTION("pipeline creation errors return not-supported and release device2") {
+            auto enableDepthBounds = GENERATE(false, true);
+            extensionDesc.EnableDBT = enableDepthBounds;
+            if (enableDepthBounds) {
+                REQUIRE_CALL(device, CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, _, sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS2)))
+                    .LR_SIDE_EFFECT(static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS2*>(_2)->DepthBoundsTestSupported = TRUE)
+                    .RETURN(S_OK);
+                REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12Device2), _))
+                    .LR_SIDE_EFFECT(*_2 = static_cast<ID3D12Device2*>(&device))
+                    .LR_SIDE_EFFECT(deviceRefCount++)
+                    .RETURN(S_OK);
+                REQUIRE_CALL(device, CreatePipelineState(_, _, _)).RETURN(E_INVALIDARG);
+                REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) == NVAPI_NOT_SUPPORTED);
+            } else {
+                REQUIRE_CALL(device, CreateGraphicsPipelineState(_, _, _)).RETURN(E_INVALIDARG);
+                REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) == NVAPI_NOT_SUPPORTED);
+            }
+            REQUIRE(deviceRefCount == 0);
+        }
+
+        SECTION("null arguments and empty extension arrays return invalid-argument") {
+            auto argument = GENERATE(0, 1, 2, 3, 4, 5);
+            if (argument == 4)
+                extensions[0] = nullptr;
+            REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(argument == 0 ? nullptr : &device, argument == 1 ? nullptr : &desc,
+                argument == 5 ? 0 : 1, argument == 2 ? nullptr : extensions, argument == 3 ? nullptr : &pipelineState) == NVAPI_INVALID_ARGUMENT);
+        }
+
+        SECTION("too many render targets return invalid-argument") {
+            desc.NumRenderTargets = D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT + 1;
+            REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 1, extensions, &pipelineState) == NVAPI_INVALID_ARGUMENT);
+        }
+
+        SECTION("multiple extensions fail safely") {
+            auto secondExtension = GENERATE(0, 1, 2);
+            NVAPI_D3D12_PSO_EXTENSION_DESC second{};
+            second.baseVersion = secondExtension == 2 ? NV_PSO_EXTENSION_DESC_VER_1 + 1 : NV_PSO_EXTENSION_DESC_VER_1;
+            second.psoExtension = NV_PSO_RASTER_EXTENSION;
+            const NVAPI_D3D12_PSO_EXTENSION_DESC* multipleExtensions[] = {&extensionDesc, secondExtension == 1 ? nullptr : &second};
+            auto expectedStatus = secondExtension == 0 ? NVAPI_NOT_SUPPORTED : secondExtension == 1 ? NVAPI_INVALID_ARGUMENT : NVAPI_INCOMPATIBLE_STRUCT_VERSION;
+            REQUIRE(NvAPI_D3D12_CreateGraphicsPipelineState(&device, &desc, 2, multipleExtensions, &pipelineState) == expectedStatus);
         }
     }
 
