@@ -530,6 +530,61 @@ TEST_CASE("D3D12 methods succeed", "[.d3d12]") {
         }
     }
 
+    SECTION("CreateComputePipelineState") {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+        NVAPI_D3D12_PSO_SET_SHADER_EXTENSION_SLOT_DESC slot{};
+        slot.baseVersion = NV_PSO_EXTENSION_DESC_VER_1;
+        slot.psoExtension = NV_PSO_SET_SHADER_EXTENSION_SLOT_AND_SPACE;
+        slot.version = NV_SET_SHADER_EXTENSION_SLOT_DESC_VER_1;
+        slot.uavSlot = 12;
+        slot.registerSpace = 1;
+        const NVAPI_D3D12_PSO_EXTENSION_DESC* extensions[] = {&slot, &slot};
+        auto expected = reinterpret_cast<ID3D12PipelineState*>(uintptr_t(1));
+        ID3D12PipelineState* result = expected;
+
+        FORBID_CALL(device, SetNvShaderExtnSlotSpace(_, _, _));
+
+        SECTION("no extensions use ordinary D3D12 creation") {
+            REQUIRE_CALL(device, CreateComputePipelineState(&desc, __uuidof(ID3D12PipelineState), _))
+                .LR_SIDE_EFFECT(*_3 = expected).RETURN(S_OK);
+            REQUIRE(NvAPI_D3D12_CreateComputePipelineState(&device, &desc, 0, nullptr, &result) == NVAPI_OK);
+            REQUIRE(result == expected);
+        }
+
+        SECTION("slot and register space belong to this pipeline") {
+            REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12NvShaderPipelineDevice), _))
+                .LR_SIDE_EFFECT(*_2 = static_cast<ID3D12NvShaderPipelineDevice*>(&device))
+                .LR_SIDE_EFFECT(deviceRefCount++).RETURN(S_OK);
+            const auto hr = GENERATE(S_OK, E_INVALIDARG, E_FAIL);
+            REQUIRE_CALL(device, CreateComputePipelineStateWithSlot(&desc, 12U, 1U, &result))
+                .LR_SIDE_EFFECT(*_4 = SUCCEEDED(hr) ? expected : nullptr).RETURN(hr);
+            const auto status = NvAPI_D3D12_CreateComputePipelineState(&device, &desc, 1, extensions, &result);
+            REQUIRE(status == (hr == S_OK ? NVAPI_OK : hr == E_INVALIDARG ? NVAPI_INVALID_ARGUMENT : NVAPI_ERROR));
+            REQUIRE(result == (SUCCEEDED(hr) ? expected : nullptr));
+        }
+
+        SECTION("older vkd3d returns no implementation") {
+            REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12NvShaderPipelineDevice), _)).RETURN(E_NOINTERFACE);
+            REQUIRE(NvAPI_D3D12_CreateComputePipelineState(&device, &desc, 1, extensions, &result) == NVAPI_NO_IMPLEMENTATION);
+            REQUIRE(result == nullptr);
+        }
+
+        SECTION("validate descriptors before creating a pipeline") {
+            REQUIRE(NvAPI_D3D12_CreateComputePipelineState(&device, &desc, 1, nullptr, &result) == NVAPI_INVALID_ARGUMENT);
+            REQUIRE(result == nullptr);
+            REQUIRE(NvAPI_D3D12_CreateComputePipelineState(&device, &desc, 2, extensions, &result) == NVAPI_NOT_SUPPORTED);
+            slot.psoExtension = NV_PSO_ENABLE_DEPTH_BOUND_TEST_EXTENSION;
+            REQUIRE(NvAPI_D3D12_CreateComputePipelineState(&device, &desc, 1, extensions, &result) == NVAPI_NOT_SUPPORTED);
+            slot.psoExtension = NV_PSO_SET_SHADER_EXTENSION_SLOT_AND_SPACE;
+            slot.version++;
+            REQUIRE(NvAPI_D3D12_CreateComputePipelineState(&device, &desc, 1, extensions, &result) == NVAPI_INCOMPATIBLE_STRUCT_VERSION);
+            slot.baseVersion++;
+            REQUIRE(NvAPI_D3D12_CreateComputePipelineState(&device, &desc, 1, extensions, &result) == NVAPI_INCOMPATIBLE_STRUCT_VERSION);
+            extensions[0] = nullptr;
+            REQUIRE(NvAPI_D3D12_CreateComputePipelineState(&device, &desc, 1, extensions, &result) == NVAPI_INVALID_ARGUMENT);
+        }
+    }
+
     SECTION("CreateGraphicsPipelineState depth-bounds extension") {
         auto desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC{};
         NVAPI_D3D12_PSO_ENABLE_DEPTH_BOUND_TEST_DESC extensionDesc{};
