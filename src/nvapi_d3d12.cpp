@@ -12,6 +12,7 @@
 #include "util/util_raytracing_caps.h"
 #include "util/util_string.h"
 #include "util/util_env.h"
+#include <directx/d3dx12_pipeline_state_stream.h>
 
 using namespace dxvk;
 
@@ -519,11 +520,23 @@ NVAPI_FUNCTION NvAPI_D3D12_IsFatbinPTXSupported(ID3D12Device* pDevice, bool* isS
     return Ok(str::format(n, "(", *isSupported ? "Supported" : "Unsupported", ")"), alreadyLoggedOk);
 }
 
-inline static bool CreateGraphicsPipelineState(ID3D12Device* device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pipelineStateDescription, NvU32 numberOfExtensions, const NVAPI_D3D12_PSO_EXTENSION_DESC** extensions, ID3D12PipelineState** pipelineState) {
-    if (numberOfExtensions != 1 || extensions[0]->psoExtension != NV_PSO_ENABLE_DEPTH_BOUND_TEST_EXTENSION)
+inline static bool CreateGraphicsPipelineState(ID3D12Device* device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pipelineStateDescription, bool enableDepthBounds, ID3D12PipelineState** pipelineState) {
+    if (!enableDepthBounds)
+        return SUCCEEDED(device->CreateGraphicsPipelineState(pipelineStateDescription, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(pipelineState)));
+
+    D3D12_FEATURE_DATA_D3D12_OPTIONS2 options{};
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &options, sizeof(options))) || !options.DepthBoundsTestSupported)
         return false;
 
-    return SUCCEEDED(device->CreateGraphicsPipelineState(pipelineStateDescription, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(pipelineState)));
+    Com<ID3D12Device2> device2;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device2))))
+        return false;
+
+    // The legacy depth-stencil descriptor cannot express depth-bounds enablement.
+    CD3DX12_PIPELINE_STATE_STREAM stream(*pipelineStateDescription);
+    static_cast<D3D12_DEPTH_STENCIL_DESC1&>(stream.DepthStencilState).DepthBoundsTestEnable = TRUE;
+    D3D12_PIPELINE_STATE_STREAM_DESC streamDesc{sizeof(stream), &stream};
+    return SUCCEEDED(device2->CreatePipelineState(&streamDesc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(pipelineState)));
 }
 
 NVAPI_FUNCTION NvAPI_D3D12_CreateGraphicsPipelineState(ID3D12Device* pDevice, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* pPSODesc, NvU32 numExtensions, const NVAPI_D3D12_PSO_EXTENSION_DESC** ppExtensions, ID3D12PipelineState** ppPSO) {
@@ -536,19 +549,28 @@ NVAPI_FUNCTION NvAPI_D3D12_CreateGraphicsPipelineState(ID3D12Device* pDevice, co
     if (!pDevice || !pPSODesc || !ppExtensions || !ppPSO)
         return InvalidArgument(n);
 
-    if (numExtensions == 0)
+    if (numExtensions == 0 || pPSODesc->NumRenderTargets > D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT)
         return InvalidArgument(n);
 
-    if (ppExtensions[0]->baseVersion != NV_PSO_EXTENSION_DESC_VER_1)
-        return IncompatibleStructVersion(n, ppExtensions[0]->baseVersion);
-
     std::string extensionNames;
-    for (auto i = 0U; i < numExtensions; i++)
+    for (auto i = 0U; i < numExtensions; i++) {
+        if (!ppExtensions[i])
+            return InvalidArgument(n);
+        if (ppExtensions[i]->baseVersion != NV_PSO_EXTENSION_DESC_VER_1)
+            return IncompatibleStructVersion(n, ppExtensions[i]->baseVersion);
         extensionNames += str::format(fromPsoExtension(ppExtensions[i]->psoExtension), ",");
+    }
 
     extensionNames.pop_back();
 
-    if (!CreateGraphicsPipelineState(pDevice, pPSODesc, numExtensions, ppExtensions, ppPSO))
+    if (numExtensions != 1 || ppExtensions[0]->psoExtension != NV_PSO_ENABLE_DEPTH_BOUND_TEST_EXTENSION)
+        return NotSupported(str::format(n, " (", numExtensions, "/", extensionNames, ")"));
+
+    auto depthBounds = static_cast<const NVAPI_D3D12_PSO_ENABLE_DEPTH_BOUND_TEST_DESC*>(ppExtensions[0]);
+    if (depthBounds->version != NV_ENABLE_DEPTH_BOUND_TEST_PSO_EXTENSION_DESC_VER_1)
+        return IncompatibleStructVersion(n, depthBounds->version);
+
+    if (!CreateGraphicsPipelineState(pDevice, pPSODesc, depthBounds->EnableDBT, ppPSO))
         return NotSupported(str::format(n, " (", numExtensions, "/", extensionNames, ")"));
 
     return Ok(str::format(n, " (", numExtensions, "/", extensionNames, ")"), alreadyLoggedOk);
