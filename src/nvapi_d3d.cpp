@@ -1,6 +1,7 @@
 #include "nvapi_private.h"
 #include "nvapi_globals.h"
 #include "nvapi/nvapi_d3d_low_latency_device.h"
+#include "nvapi/nvapi_d3d11_vrs.h"
 #include "util/util_statuscode.h"
 #include "util/util_env.h"
 
@@ -137,15 +138,20 @@ NVAPI_FUNCTION NvAPI_D3D1x_GetGraphicsCapabilities(IUnknown* pDevice, NvU32 stru
         return InvalidArgument(n);
 
     switch (structVersion) {
-        case NV_D3D1x_GRAPHICS_CAPS_VER2:
+        case NV_D3D1x_GRAPHICS_CAPS_VER2: {
             *pGraphicsCaps = {};
             // bFastUAVClearSupported is reported mostly for the sake of DLSS.
             // All NVIDIA Vulkan drivers support this.
             pGraphicsCaps->bFastUAVClearSupported = 1;
+            auto vrs = GetVrsDeviceContext(pDevice);
+            pGraphicsCaps->bVariablePixelRateShadingSupported = vrs != nullptr && vrs->SupportsShadingRateImage();
             break;
+        }
         case NV_D3D1x_GRAPHICS_CAPS_VER1: {
             auto pGraphicsCapsV1 = reinterpret_cast<NV_D3D1x_GRAPHICS_CAPS_V1*>(pGraphicsCaps);
             *pGraphicsCapsV1 = {};
+            auto vrs = GetVrsDeviceContext(pDevice);
+            pGraphicsCapsV1->bVariablePixelRateShadingSupported = vrs != nullptr && vrs->SupportsShadingRateImage();
             break;
         }
         default:
