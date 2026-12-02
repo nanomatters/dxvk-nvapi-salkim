@@ -59,7 +59,7 @@ class PrivateDataStore final {
     }
 };
 
-class ID3D12Vkd3dDevice : public ID3D12Device5, public ID3D12ClusterDevice, public ID3D12PartitionedTlasDevice, public ID3D12NvShaderPipelineDevice, public ID3D12DXVKInteropDevice1 {};
+class ID3D12Vkd3dDevice : public ID3D12Device5, public ID3D12ClusterDevice, public ID3D12PartitionedTlasDevice, public ID3D12NvShaderPipelineDevice, public ID3D12DXVKInteropDevice4 {};
 
 class D3D12Vkd3dDeviceMock final : public trompeloeil::mock_interface<ID3D12Vkd3dDevice> {
     PrivateDataStore m_store;
@@ -170,6 +170,10 @@ class D3D12Vkd3dDeviceMock final : public trompeloeil::mock_interface<ID3D12Vkd3
     IMPLEMENT_MOCK3(CreateInteropCommandAllocator);
     IMPLEMENT_MOCK2(BeginVkCommandBufferInterop);
     IMPLEMENT_MOCK1(EndVkCommandBufferInterop);
+    IMPLEMENT_MOCK1(LockVulkanQueue);
+    IMPLEMENT_MOCK1(UnlockVulkanQueue);
+    IMPLEMENT_MOCK4(GetVulkanHeapInfo);
+    IMPLEMENT_MOCK3(CreateCpuVisibleVidmemHeap);
     IMPLEMENT_MOCK3(CreateResourceFromBorrowedHandle);
     IMPLEMENT_MOCK5(GetVulkanQueueInfoEx);
     IMPLEMENT_MOCK0(SupportsCubin64bit);
