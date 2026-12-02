@@ -43,6 +43,7 @@ nvapi_tests_src = files([
   'nvapi_d3d11.cpp',
   'nvapi_d3d11_vrs.cpp',
   'nvapi_d3d12.cpp',
+  'nvapi_d3d12_memory.cpp',
   'nvapi_drs.cpp',
   'nvapi_ngx.cpp',
   'nvapi_sysinfo.cpp',

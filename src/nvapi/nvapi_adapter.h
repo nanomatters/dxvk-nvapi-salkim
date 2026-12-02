@@ -44,12 +44,15 @@ namespace dxvk {
         [[nodiscard]] bool IsVkDeviceExtensionSupported(const std::string& name) const;
         [[nodiscard]] const MemoryInfo& GetMemoryInfo() const;
         [[nodiscard]] MemoryBudgetInfo GetCurrentMemoryBudgetInfo() const;
+        [[nodiscard]] bool QueryCpuVisibleVidmem(NvU64& total, NvU64& available) const;
         [[nodiscard]] Nvml* GetNvml() const;
         [[nodiscard]] nvmlDevice_t GetNvmlDevice() const;
         [[nodiscard]] const Com<IDXGIAdapter3>& GetDxgiAdapter() const;
 
       private:
         Vk& m_vk;
+        VkInstance m_vkInstance{};
+        VkPhysicalDevice m_vkPhysicalDevice{};
         Nvml* m_nvml{};
         Com<IDXGIAdapter3> m_dxgiAdapter;
 
