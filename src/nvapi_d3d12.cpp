@@ -425,6 +425,33 @@ static NvapiAdapter* findD3d12Adapter(ID3D12Device* device) {
     return nvapiAdapterRegistry->FindAdapter(luid);
 }
 
+NVAPI_FUNCTION NvAPI_D3D12_CreateHeap2(ID3D12Device* pDevice, const D3D12_HEAP_DESC* pDesc,
+    const NV_HEAP_PARAMS* pNVHeapParams, REFIID riid, void** ppvHeap) {
+    static constexpr auto n = FUNC;
+    thread_local bool alreadyLogged = false;
+
+    if (log::tracing())
+        log::trace(n, log::fmt::ptr(pDevice), log::fmt::ptr(pDesc), log::fmt::ptr(pNVHeapParams), log::fmt::ptr(ppvHeap));
+
+    if (!pDevice || !pDesc || !ppvHeap)
+        return InvalidPointer(n);
+    if (!nvapiAdapterRegistry)
+        return ApiNotInitialized(n);
+    if (!findD3d12Adapter(pDevice))
+        return NvidiaDeviceNotFound(n);
+
+    Com<ID3D12DXVKInteropDevice4> interop;
+    HRESULT hr;
+    if (pNVHeapParams && (pNVHeapParams->NVHeapFlags & NV_D3D12_HEAP_FLAG_CPUVISIBLE_VIDMEM)
+        && pDesc->Properties.Type == D3D12_HEAP_TYPE_UPLOAD && !(pDesc->Flags & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER)
+        && SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&interop))))
+        hr = interop->CreateCpuVisibleVidmemHeap(pDesc, riid, ppvHeap);
+    else
+        hr = pDevice->CreateHeap(pDesc, riid, ppvHeap);
+
+    return SUCCEEDED(hr) ? Ok(n, alreadyLogged) : Error(n);
+}
+
 NVAPI_FUNCTION NvAPI_D3D12_QueryCpuVisibleVidmem(ID3D12Device* pDevice, NvU64* pTotalBytes, NvU64* pFreeBytes) {
     static constexpr auto n = FUNC;
     thread_local bool alreadyLogged = false;

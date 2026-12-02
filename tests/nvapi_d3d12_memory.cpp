@@ -107,3 +107,70 @@ TEST_CASE("D3D12 CPU-visible video memory", "[.d3d12]") {
     CHECK(total == 91);
     CHECK(available == 92);
 }
+
+TEST_CASE("D3D12 heap placement hint", "[.d3d12]") {
+    DefaultTestEnvironment env;
+    auto defaults = env.ConfigureExpectations();
+    D3D12Vkd3dDeviceMock device;
+    auto d3d12 = static_cast<ID3D12Device*>(&device);
+    LUID luid{2, 1};
+    ALLOW_CALL(*env.Vk(), GetPhysicalDeviceProperties2(_, _, _))
+        .LR_SIDE_EFFECT(VkMock::ConfigureGetPhysicalDeviceProperties2(_3, [&luid](auto p) {
+            memcpy(p.idProps->deviceLUID, &luid, sizeof(luid));
+            p.idProps->deviceLUIDValid = VK_TRUE;
+            p.driverProps->driverID = VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+        }));
+#if defined(_MSC_VER)
+    ALLOW_CALL(device, GetAdapterLuid()).LR_RETURN(luid);
+#else
+    ALLOW_CALL(device, GetAdapterLuid(_)).LR_SIDE_EFFECT(*_1 = luid).LR_RETURN(_1);
+#endif
+    REQUIRE(NvAPI_Initialize() == NVAPI_OK);
+
+    D3D12_HEAP_DESC desc{};
+    desc.SizeInBytes = 65536;
+    desc.Properties.Type = D3D12_HEAP_TYPE_UPLOAD;
+    NV_HEAP_PARAMS params{NV_HEAP_PARAMS_VER, NV_D3D12_HEAP_FLAG_CPUVISIBLE_VIDMEM};
+    void* heap{};
+    const auto& iid = __uuidof(ID3D12Heap);
+
+    SECTION("Required pointers") {
+        CHECK(NvAPI_D3D12_CreateHeap2(nullptr, &desc, &params, iid, &heap) == NVAPI_INVALID_POINTER);
+        CHECK(NvAPI_D3D12_CreateHeap2(d3d12, nullptr, &params, iid, &heap) == NVAPI_INVALID_POINTER);
+        CHECK(NvAPI_D3D12_CreateHeap2(d3d12, &desc, &params, iid, nullptr) == NVAPI_INVALID_POINTER);
+    }
+    SECTION("Forward the original descriptor and IID for an eligible hint") {
+        REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12DXVKInteropDevice4), _))
+            .LR_SIDE_EFFECT(*_2 = static_cast<ID3D12DXVKInteropDevice4*>(&device)).RETURN(S_OK);
+        REQUIRE_CALL(device, Release()).RETURN(0);
+        const auto hr = GENERATE(S_OK, E_OUTOFMEMORY, E_NOINTERFACE);
+        REQUIRE_CALL(device, CreateCpuVisibleVidmemHeap(&desc, iid, &heap)).LR_RETURN(hr);
+        CHECK(NvAPI_D3D12_CreateHeap2(d3d12, &desc, &params, iid, &heap) == (SUCCEEDED(hr) ? NVAPI_OK : NVAPI_ERROR));
+    }
+    SECTION("An older backend can ignore the hint") {
+        REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12DXVKInteropDevice4), _)).RETURN(E_NOINTERFACE);
+        REQUIRE_CALL(device, CreateHeap(&desc, iid, &heap)).RETURN(S_OK);
+        CHECK(NvAPI_D3D12_CreateHeap2(d3d12, &desc, &params, iid, &heap) == NVAPI_OK);
+    }
+    SECTION("Other heaps and absent hints use ordinary CreateHeap") {
+        const NV_HEAP_PARAMS noHint{NV_HEAP_PARAMS_VER, NV_D3D12_HEAP_FLAG_NONE};
+        const struct {
+            const NV_HEAP_PARAMS* hint;
+            D3D12_HEAP_TYPE type;
+            D3D12_HEAP_FLAGS flags;
+        } cases[] = {
+            {nullptr, D3D12_HEAP_TYPE_UPLOAD, D3D12_HEAP_FLAG_NONE},
+            {&noHint, D3D12_HEAP_TYPE_UPLOAD, D3D12_HEAP_FLAG_NONE},
+            {&params, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE},
+            {&params, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_FLAG_NONE},
+            {&params, D3D12_HEAP_TYPE_UPLOAD, D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER},
+        };
+        const auto hr = GENERATE(S_OK, E_INVALIDARG);
+        for (const auto& c : cases) {
+            desc.Properties.Type = c.type;
+            desc.Flags = c.flags;
+            REQUIRE_CALL(device, CreateHeap(&desc, iid, &heap)).LR_RETURN(hr);
+            CHECK(NvAPI_D3D12_CreateHeap2(d3d12, &desc, c.hint, iid, &heap) == (SUCCEEDED(hr) ? NVAPI_OK : NVAPI_ERROR));
+        }
+    }
+}
