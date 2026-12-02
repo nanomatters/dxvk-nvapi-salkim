@@ -34,11 +34,9 @@ namespace dxvk {
             return false;
         }
 
-        VkInstance vkInstance = VK_NULL_HANDLE;
-        VkPhysicalDevice vkDevice = VK_NULL_HANDLE;
-        dxgiVkInteropAdapter->GetVulkanHandles(&vkInstance, &vkDevice);
+        dxgiVkInteropAdapter->GetVulkanHandles(&m_vkInstance, &m_vkPhysicalDevice);
 
-        m_vkExtensions = m_vk.GetDeviceExtensions(vkInstance, vkDevice);
+        m_vkExtensions = m_vk.GetDeviceExtensions(m_vkInstance, m_vkPhysicalDevice);
         if (m_vkExtensions.empty())
             return false;
 
@@ -84,7 +82,7 @@ namespace dxvk {
         m_vkIdProperties.pNext = deviceProperties2.pNext;
         deviceProperties2.pNext = &m_vkIdProperties;
 
-        m_vk.GetPhysicalDeviceProperties2(vkInstance, vkDevice, &deviceProperties2);
+        m_vk.GetPhysicalDeviceProperties2(m_vkInstance, m_vkPhysicalDevice, &deviceProperties2);
         m_vkProperties = deviceProperties2.properties;
 
         auto allowOtherDrivers = env::getEnvVariable(allowOtherDriversEnvName);
@@ -218,6 +216,51 @@ namespace dxvk {
 
     const NvapiAdapter::MemoryInfo& NvapiAdapter::GetMemoryInfo() const {
         return m_memoryInfo;
+    }
+
+    bool NvapiAdapter::QueryCpuVisibleVidmem(NvU64& total, NvU64& available) const {
+        if (!IsVkDeviceExtensionSupported(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
+            return false;
+
+        auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+            m_vk.GetInstanceProcAddr(m_vkInstance, "vkGetPhysicalDeviceMemoryProperties2"));
+        if (!query)
+            return false;
+
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+        budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+        VkPhysicalDeviceMemoryProperties2 properties{};
+        properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+        properties.pNext = &budget;
+        query(m_vkPhysicalDevice, &properties);
+
+        const auto& memory = properties.memoryProperties;
+        constexpr auto required = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+            | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        uint32_t visibleHeaps = 0;
+        for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
+            const auto& type = memory.memoryTypes[i];
+            if ((type.propertyFlags & required) == required)
+                visibleHeaps |= 1u << type.heapIndex;
+        }
+
+        if (!visibleHeaps)
+            return false;
+
+        NvU64 totalBytes = 0, freeBytes = 0;
+        for (uint32_t i = 0; i < memory.memoryHeapCount; i++) {
+            if (!(visibleHeaps & (1u << i)))
+                continue;
+
+            // Windows also uses the local segment budget when querying WDDM.
+            const auto limit = budget.heapBudget[i];
+            totalBytes += limit;
+            freeBytes += limit - std::min(limit, budget.heapUsage[i]);
+        }
+
+        total = totalBytes;
+        available = freeBytes;
+        return true;
     }
 
     NvapiAdapter::MemoryBudgetInfo NvapiAdapter::GetCurrentMemoryBudgetInfo() const {
