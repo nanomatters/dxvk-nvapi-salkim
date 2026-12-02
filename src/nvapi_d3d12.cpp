@@ -425,6 +425,38 @@ NVAPI_FUNCTION NvAPI_D3D12_CaptureUAVInfo(ID3D12Device* pDevice, NVAPI_UAV_INFO*
     }
 }
 
+static NvapiAdapter* findD3d12Adapter(ID3D12Device* device) {
+#if defined(_MSC_VER)
+    LUID luid = device->GetAdapterLuid();
+#else
+    LUID luid;
+    device->GetAdapterLuid(&luid);
+#endif
+    return nvapiAdapterRegistry->FindAdapter(luid);
+}
+
+NVAPI_FUNCTION NvAPI_D3D12_QueryCpuVisibleVidmem(ID3D12Device* pDevice, NvU64* pTotalBytes, NvU64* pFreeBytes) {
+    static constexpr auto n = FUNC;
+    thread_local bool alreadyLogged = false;
+    thread_local bool alreadyLoggedUnsupported = false;
+
+    if (log::tracing())
+        log::trace(n, log::fmt::ptr(pDevice), log::fmt::ptr(pTotalBytes), log::fmt::ptr(pFreeBytes));
+
+    if (!pDevice || !pTotalBytes || !pFreeBytes)
+        return InvalidPointer(n);
+    if (!nvapiAdapterRegistry)
+        return ApiNotInitialized(n);
+
+    auto adapter = findD3d12Adapter(pDevice);
+    if (!adapter)
+        return NvidiaDeviceNotFound(n);
+    if (!adapter->QueryCpuVisibleVidmem(*pTotalBytes, *pFreeBytes))
+        return NotSupported(n, alreadyLoggedUnsupported);
+
+    return Ok(n, alreadyLogged);
+}
+
 NVAPI_FUNCTION NvAPI_D3D12_GetGraphicsCapabilities(IUnknown* pDevice, NvU32 structVersion, NV_D3D12_GRAPHICS_CAPS* pGraphicsCaps) {
     static constexpr auto n = FUNC;
 
@@ -452,15 +484,8 @@ NVAPI_FUNCTION NvAPI_D3D12_GetGraphicsCapabilities(IUnknown* pDevice, NvU32 stru
     NvapiAdapter* adapter = nullptr;
 
     Com<ID3D12Device> device;
-    if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&device)))) {
-        LUID luid{};
-#if defined(_MSC_VER)
-        luid = device->GetAdapterLuid();
-#else
-        device->GetAdapterLuid(&luid);
-#endif
-        adapter = nvapiAdapterRegistry->FindAdapter(luid);
-    }
+    if (SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&device))))
+        adapter = findD3d12Adapter(device.ptr());
 
     if (!adapter)
         return Ok(str::format(n, " (sm_0)"));
@@ -739,14 +764,7 @@ inline static bool IsThreadReorderingSupported(ID3D12Device* pDevice, std::optio
     if (!device || !device->IsNvShaderExtnOpCodeSupported(NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD))
         return false;
 
-#if defined(_MSC_VER)
-    LUID luid = pDevice->GetAdapterLuid();
-#else
-    LUID luid;
-    pDevice->GetAdapterLuid(&luid);
-#endif
-
-    auto adapter = nvapiAdapterRegistry->FindAdapter(luid);
+    auto adapter = findD3d12Adapter(pDevice);
     if (!adapter)
         return false;
 
