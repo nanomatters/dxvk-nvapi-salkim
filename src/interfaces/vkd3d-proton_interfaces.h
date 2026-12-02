@@ -281,6 +281,22 @@ ID3D12DXVKInteropDevice1 : public ID3D12DXVKInteropDevice {
         ID3D12CommandList * pCmdList) = 0;
 };
 
+MIDL_INTERFACE("90ecf26e-b212-43f5-b62a-825ad7b1385e")
+ID3D12DXVKInteropDevice2 : public ID3D12DXVKInteropDevice1 {
+    virtual HRESULT STDMETHODCALLTYPE LockVulkanQueue(ID3D12CommandQueue* queue) = 0;
+    virtual HRESULT STDMETHODCALLTYPE UnlockVulkanQueue(ID3D12CommandQueue* queue) = 0;
+};
+
+MIDL_INTERFACE("22a70184-a6a4-4c24-bf97-7d6df9f12d8a")
+ID3D12DXVKInteropDevice3 : public ID3D12DXVKInteropDevice2 {
+    virtual HRESULT STDMETHODCALLTYPE GetVulkanHeapInfo(ID3D12Heap* heap, UINT64* memory, UINT64* offset, UINT32* type) = 0;
+};
+
+MIDL_INTERFACE("33d8b5a1-a43c-4538-a215-f0fb8590d6b4")
+ID3D12DXVKInteropDevice4 : public ID3D12DXVKInteropDevice3 {
+    virtual HRESULT STDMETHODCALLTYPE CreateCpuVisibleVidmemHeap(const D3D12_HEAP_DESC* desc, REFIID iid, void** heap) = 0;
+};
+
 MIDL_INTERFACE("77a86b09-2bea-4801-b89a-37648e104af1")
 ID3D12GraphicsCommandListExt : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetVulkanHandle(
@@ -346,6 +362,9 @@ __CRT_UUID_DECL(ID3D12ClusterDevice, 0xdd310f2d, 0x650e, 0x4ff9, 0xb8, 0xbd, 0x4
 __CRT_UUID_DECL(ID3D12DeviceExt5, 0xe51323f6, 0x3541, 0x4ddf, 0x89, 0x4d, 0x8a, 0x8c, 0x70, 0xe3, 0xe4, 0x27);
 __CRT_UUID_DECL(ID3D12DXVKInteropDevice, 0x39da4e09, 0xbd1c, 0x4198, 0x9f, 0xae, 0x86, 0xbb, 0xe3, 0xbe, 0x41, 0xfd);
 __CRT_UUID_DECL(ID3D12DXVKInteropDevice1, 0x902d8115, 0x59eb, 0x4406, 0x95, 0x18, 0xfe, 0x00, 0xf9, 0x91, 0xee, 0x65);
+__CRT_UUID_DECL(ID3D12DXVKInteropDevice2, 0x90ecf26e, 0xb212, 0x43f5, 0xb6, 0x2a, 0x82, 0x5a, 0xd7, 0xb1, 0x38, 0x5e);
+__CRT_UUID_DECL(ID3D12DXVKInteropDevice3, 0x22a70184, 0xa6a4, 0x4c24, 0xbf, 0x97, 0x7d, 0x6d, 0xf9, 0xf1, 0x2d, 0x8a);
+__CRT_UUID_DECL(ID3D12DXVKInteropDevice4, 0x33d8b5a1, 0xa43c, 0x4538, 0xa2, 0x15, 0xf0, 0xfb, 0x85, 0x90, 0xd6, 0xb4);
 __CRT_UUID_DECL(ID3D12GraphicsCommandListExt, 0x77a86b09, 0x2bea, 0x4801, 0xb8, 0x9a, 0x37, 0x64, 0x8e, 0x10, 0x4a, 0xf1);
 __CRT_UUID_DECL(ID3D12GraphicsCommandListExt1, 0xd53b0028, 0xafb4, 0x4b65, 0xa4, 0xf1, 0x7b, 0x0d, 0xaa, 0xa6, 0x5b, 0x4f);
 __CRT_UUID_DECL(ID3D12PartitionedTlasCommandList, 0x01d74b77, 0x3b0f, 0x4029, 0xb0, 0xd7, 0x39, 0xd5, 0x72, 0x8a, 0x95, 0x20);
