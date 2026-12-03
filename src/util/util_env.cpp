@@ -172,31 +172,20 @@ namespace dxvk::env {
     }
 
     bool isNvidiaRtxPathTracingSample() {
-        static bool alreadyLogged = false;
-        if (getExecutableName() == std::string("Rtxpt.exe")) {
-            if (!std::exchange(alreadyLogged, true))
-                log::info(str::format("NVIDIA RTX Path Tracing Sample (Rtxpt.exe) detected"));
-
-            return true;
-        }
-
-        return false;
+        static const bool sample = getExecutableName() == "Rtxpt.exe";
+        return sample;
     }
 
-    bool isD3d12NvShaderExtnEnabled() {
-        static bool alreadyLogged = false;
-
-        static bool enabled = getEnvVariable("DXVK_NVAPI_D3D12_NV_SHADER_EXTN") == "1"
-            || isNvidiaRtxPathTracingSample();
-
-        if (enabled) {
-            if (!std::exchange(alreadyLogged, true))
+    D3d12ShaderMode getD3d12ShaderMode() {
+        static const auto mode = [] {
+            const auto value = getEnvVariable("DXVK_NVAPI_D3D12_NV_SHADER_EXTN");
+            if (value == "1" || (value.empty() && isNvidiaRtxPathTracingSample())) {
                 log::info("Enabling experimental support for D3D12 NvShader extensions");
-
-            return true;
-        }
-
-        return false;
+                return D3d12ShaderMode::All;
+            }
+            return value.empty() ? D3d12ShaderMode::Warp : D3d12ShaderMode::Disabled;
+        }();
+        return mode;
     }
 
     std::optional<NV_GPU_ARCHITECTURE_ID> getGpuArchitectureOverride() {
