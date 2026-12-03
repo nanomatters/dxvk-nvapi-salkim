@@ -83,4 +83,5 @@ endif
 
 if enable_tests
   subdir('tests/clusters')
+  subdir('tests/warp')
 endif

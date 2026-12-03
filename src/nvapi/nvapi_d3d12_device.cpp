@@ -1,5 +1,6 @@
 #include "nvapi_d3d12_device.h"
 #include "../util/util_log.h"
+#include "../util/util_env.h"
 #include "nvShaderExtnEnums.h"
 
 namespace dxvk {
@@ -215,7 +216,16 @@ namespace dxvk {
         if (!m_supportsNvShaderExtn)
             return E_NOTIMPL;
 
-        const auto hr = m_vkd3dDevice->SetNvShaderExtnSlotSpace(uavSlot, uavSpace, localThread);
+        HRESULT hr;
+        if (env::getD3d12ShaderMode() == env::D3d12ShaderMode::Warp) {
+            Com<ID3D12NvShaderPipelineDevice1> warp;
+            if (FAILED(m_vkd3dDevice->QueryInterface(&warp)))
+                return E_NOTIMPL;
+            hr = warp->SetWarpShaderSlot(uavSlot, uavSpace, localThread);
+        } else {
+            hr = m_vkd3dDevice->SetNvShaderExtnSlotSpace(uavSlot, uavSpace, localThread);
+        }
+
         if (SUCCEEDED(hr) && localThread) {
             LARGE_INTEGER count;
             QueryPerformanceCounter(&count);

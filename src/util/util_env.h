@@ -17,7 +17,9 @@ namespace dxvk::env {
 
     bool isNvidiaRtxPathTracingSample();
 
-    bool isD3d12NvShaderExtnEnabled();
+    enum class D3d12ShaderMode { Disabled, Warp, All };
+
+    D3d12ShaderMode getD3d12ShaderMode();
 
     std::optional<NV_GPU_ARCHITECTURE_ID> needsGpuArchitectureSpoofing(NV_GPU_ARCHITECTURE_ID architectureId, void* returnAddress);
 }
