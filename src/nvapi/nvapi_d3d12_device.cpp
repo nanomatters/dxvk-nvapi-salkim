@@ -217,11 +217,15 @@ namespace dxvk {
             return E_NOTIMPL;
 
         HRESULT hr;
-        if (env::getD3d12ShaderMode() == env::D3d12ShaderMode::Warp) {
+        if (env::getD3d12ShaderMode() == env::D3d12ShaderMode::Default) {
+            Com<ID3D12NvShaderDefaultDevice> scoped;
             Com<ID3D12NvShaderPipelineDevice1> warp;
-            if (FAILED(m_vkd3dDevice->QueryInterface(&warp)))
+            if (SUCCEEDED(m_vkd3dDevice->QueryInterface(&scoped)))
+                hr = scoped->SetShaderSlot(uavSlot, uavSpace, localThread);
+            else if (SUCCEEDED(m_vkd3dDevice->QueryInterface(&warp)))
+                hr = warp->SetWarpShaderSlot(uavSlot, uavSpace, localThread);
+            else
                 return E_NOTIMPL;
-            hr = warp->SetWarpShaderSlot(uavSlot, uavSpace, localThread);
         } else {
             hr = m_vkd3dDevice->SetNvShaderExtnSlotSpace(uavSlot, uavSpace, localThread);
         }
