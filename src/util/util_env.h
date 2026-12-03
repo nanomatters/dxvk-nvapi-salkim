@@ -17,7 +17,7 @@ namespace dxvk::env {
 
     bool isNvidiaRtxPathTracingSample();
 
-    enum class D3d12ShaderMode { Disabled, Warp, All };
+    enum class D3d12ShaderMode { Disabled, Default, All };
 
     D3d12ShaderMode getD3d12ShaderMode();
 
