@@ -30,18 +30,19 @@ NVAPI_FUNCTION NvAPI_D3D12_IsNvShaderExtnOpCodeSupported(ID3D12Device* pDevice, 
     if (!device)
         return NoImplementation(n, alreadyLoggedNoImplementation);
 
-    const bool clusterOpcode = opCode >= NV_EXTN_OP_RT_GET_CLUSTER_ID && opCode <= NV_EXTN_OP_HIT_OBJECT_GET_CLUSTER_ID;
-    if (!clusterOpcode && env::isNvidiaRtxPathTracingSample()) {
-        if (opCode == NV_EXTN_OP_SHFL) {
-            // NVIDIA RTX Path Tracing sample queries NV_EXTN_OP_SHFL for detecting HLSL extension UAV support,
-            // query NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD instead since we want it to detect SER support
-            log::info("Querying NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD for HLSL support for NVIDIA RTX Path Tracing Sample");
-            *pSupported = device->IsNvShaderExtnOpCodeSupported(NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD);
-        } else {
-            *pSupported = device->IsNvShaderExtnOpCodeSupported(opCode);
-        }
-    } else
-        *pSupported = env::isD3d12NvShaderExtnEnabled() && device->IsNvShaderExtnOpCodeSupported(opCode);
+    const auto mode = env::getD3d12ShaderMode();
+    if (mode == env::D3d12ShaderMode::All) {
+        // The RTX Path Tracing sample uses SHFL to probe for shader execution reordering.
+        const auto query = opCode == NV_EXTN_OP_SHFL && env::isNvidiaRtxPathTracingSample()
+            ? static_cast<NvU32>(NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD) : opCode;
+        *pSupported = device->IsNvShaderExtnOpCodeSupported(query);
+    } else {
+        Com<ID3D12NvShaderPipelineDevice1> warp;
+        const bool warpOp = opCode == NV_EXTN_OP_GET_LANE_ID || opCode == NV_EXTN_OP_VOTE_ALL
+            || opCode == NV_EXTN_OP_VOTE_ANY || opCode == NV_EXTN_OP_VOTE_BALLOT;
+        *pSupported = mode == env::D3d12ShaderMode::Warp && warpOp && SUCCEEDED(pDevice->QueryInterface(&warp))
+            && device->IsNvShaderExtnOpCodeSupported(opCode);
+    }
 
     return Ok(str::format(n, " (", opCode, "/", fromCode(opCode), ": ", *pSupported ? "Supported)" : "Unsupported)"));
 }
@@ -611,7 +612,7 @@ NVAPI_FUNCTION NvAPI_D3D12_CreateGraphicsPipelineState(ID3D12Device* pDevice, co
         }
     }
 
-    if (slot && !env::isD3d12NvShaderExtnEnabled())
+    if (slot && env::getD3d12ShaderMode() == env::D3d12ShaderMode::Disabled)
         return NoImplementation(n);
 
     auto create = [&] { return CreateGraphicsPipelineState(pDevice, pPSODesc, depthBounds && depthBounds->EnableDBT, ppPSO); };
@@ -652,18 +653,25 @@ NVAPI_FUNCTION NvAPI_D3D12_CreateComputePipelineState(ID3D12Device* pDevice, con
         if (slot->version != NV_SET_SHADER_EXTENSION_SLOT_DESC_VER_1)
             return IncompatibleStructVersion(n, slot->version);
 
-        if (!env::isD3d12NvShaderExtnEnabled())
+        const auto mode = env::getD3d12ShaderMode();
+        if (mode == env::D3d12ShaderMode::Warp) {
+            Com<ID3D12NvShaderPipelineDevice1> device;
+            if (FAILED(pDevice->QueryInterface(&device)))
+                return NoImplementation(n);
+            hr = device->CreateComputePipelineStateWithWarpSlot(pPSODesc, slot->uavSlot, slot->registerSpace, ppPSO);
+        } else if (mode == env::D3d12ShaderMode::Disabled) {
             return NoImplementation(n);
-
-        Com<ID3D12NvShaderPipelineDevice> device;
-        hr = pDevice->QueryInterface(&device);
-        if (SUCCEEDED(hr)) {
-            hr = device->CreateComputePipelineStateWithSlot(pPSODesc, slot->uavSlot, slot->registerSpace, ppPSO);
-        } else if (hr == E_NOINTERFACE) {
-            // Older versions of vkd3d-proton only support a thread-local slot.
-            hr = CreatePipelineStateWithSlot(pDevice, *slot, ppPSO, [&] {
-                return pDevice->CreateComputePipelineState(pPSODesc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(ppPSO));
-            });
+        } else {
+            Com<ID3D12NvShaderPipelineDevice> device;
+            hr = pDevice->QueryInterface(&device);
+            if (SUCCEEDED(hr)) {
+                hr = device->CreateComputePipelineStateWithSlot(pPSODesc, slot->uavSlot, slot->registerSpace, ppPSO);
+            } else if (hr == E_NOINTERFACE) {
+                // Older versions of vkd3d-proton only support a thread-local slot.
+                hr = CreatePipelineStateWithSlot(pDevice, *slot, ppPSO, [&] {
+                    return pDevice->CreateComputePipelineState(pPSODesc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(ppPSO));
+                });
+            }
         }
     }
 
@@ -688,7 +696,7 @@ NVAPI_FUNCTION NvAPI_D3D12_SetNvShaderExtnSlotSpace(IUnknown* pDev, NvU32 uavSlo
     if (!pDev)
         return InvalidArgument(n);
 
-    if (!env::isD3d12NvShaderExtnEnabled())
+    if (env::getD3d12ShaderMode() == env::D3d12ShaderMode::Disabled)
         return NoImplementation(n, alreadyLoggedNoImplementation);
 
     Com<ID3D12Device> d3d12Device;
@@ -721,7 +729,7 @@ NVAPI_FUNCTION NvAPI_D3D12_SetNvShaderExtnSlotSpaceLocalThread(IUnknown* pDev, N
     if (!pDev)
         return InvalidArgument(n);
 
-    if (!env::isD3d12NvShaderExtnEnabled())
+    if (env::getD3d12ShaderMode() == env::D3d12ShaderMode::Disabled)
         return NoImplementation(n, alreadyLoggedNoImplementation);
 
     Com<ID3D12Device> d3d12Device;
@@ -769,7 +777,7 @@ NVAPI_FUNCTION NvAPI_D3D12_SetDepthBoundsTestValues(ID3D12GraphicsCommandList* p
 }
 
 inline static bool IsThreadReorderingSupported(ID3D12Device* pDevice, std::optional<NvapiD3d12Device>& device) {
-    if (!env::isD3d12NvShaderExtnEnabled())
+    if (env::getD3d12ShaderMode() != env::D3d12ShaderMode::All)
         return false;
 
     if (!device || !device->IsNvShaderExtnOpCodeSupported(NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD))
@@ -864,7 +872,7 @@ NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingCaps(ID3D12Device* pDevice, NVAPI_D3D12_
             if (dataSize != sizeof(NVAPI_D3D12_RAYTRACING_SPHERES_CAPS))
                 return InvalidArgument(n);
 
-            supported = device && env::isD3d12NvShaderExtnEnabled() && device->IsSpheresSupported();
+            supported = device && env::getD3d12ShaderMode() == env::D3d12ShaderMode::All && device->IsSpheresSupported();
             *static_cast<NVAPI_D3D12_RAYTRACING_SPHERES_CAPS*>(pData) = supported
                 ? NVAPI_D3D12_RAYTRACING_SPHERES_CAP_STANDARD
                 : NVAPI_D3D12_RAYTRACING_SPHERES_CAP_NONE;
@@ -874,7 +882,7 @@ NVAPI_FUNCTION NvAPI_D3D12_GetRaytracingCaps(ID3D12Device* pDevice, NVAPI_D3D12_
             if (dataSize != sizeof(NVAPI_D3D12_RAYTRACING_LINEAR_SWEPT_SPHERES_CAPS))
                 return InvalidArgument(n);
 
-            supported = device && env::isD3d12NvShaderExtnEnabled() && device->IsLinearSweptSpheresSupported();
+            supported = device && env::getD3d12ShaderMode() == env::D3d12ShaderMode::All && device->IsLinearSweptSpheresSupported();
             *static_cast<NVAPI_D3D12_RAYTRACING_LINEAR_SWEPT_SPHERES_CAPS*>(pData) = supported
                 ? NVAPI_D3D12_RAYTRACING_LINEAR_SWEPT_SPHERES_CAP_STANDARD
                 : NVAPI_D3D12_RAYTRACING_LINEAR_SWEPT_SPHERES_CAP_NONE;
