@@ -1,5 +1,6 @@
 #include "nvapi_d3d12_device.h"
 #include "../util/util_log.h"
+#include "../util/util_env.h"
 
 namespace dxvk {
     std::atomic<LONGLONG> NvapiD3d12Device::m_resetTimestamp;
@@ -204,6 +205,12 @@ namespace dxvk {
         if (!m_supportsNvShaderExtn)
             return E_NOTIMPL;
 
+        if (env::getD3d12ShaderMode() == env::D3d12ShaderMode::Warp) {
+            Com<ID3D12NvShaderPipelineDevice1> warp;
+            if (FAILED(m_vkd3dDevice->QueryInterface(&warp)))
+                return E_NOTIMPL;
+            return warp->SetWarpShaderSlot(uavSlot, uavSpace, localThread);
+        }
         return m_vkd3dDevice->SetNvShaderExtnSlotSpace(uavSlot, uavSpace, localThread);
     }
 
