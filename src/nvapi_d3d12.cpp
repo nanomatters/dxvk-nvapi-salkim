@@ -36,12 +36,18 @@ NVAPI_FUNCTION NvAPI_D3D12_IsNvShaderExtnOpCodeSupported(ID3D12Device* pDevice, 
         const auto query = opCode == NV_EXTN_OP_SHFL && env::isNvidiaRtxPathTracingSample()
             ? static_cast<NvU32>(NV_EXTN_OP_HIT_OBJECT_REORDER_THREAD) : opCode;
         *pSupported = device->IsNvShaderExtnOpCodeSupported(query);
+    } else if (mode == env::D3d12ShaderMode::Default) {
+        Com<ID3D12NvShaderDefaultDevice> scoped;
+        if (SUCCEEDED(pDevice->QueryInterface(&scoped))) {
+            *pSupported = scoped->IsShaderOpCodeSupported(opCode);
+        } else {
+            Com<ID3D12NvShaderPipelineDevice1> warp;
+            const bool warpOp = opCode == NV_EXTN_OP_GET_LANE_ID || opCode == NV_EXTN_OP_VOTE_ALL
+                || opCode == NV_EXTN_OP_VOTE_ANY || opCode == NV_EXTN_OP_VOTE_BALLOT;
+            *pSupported = warpOp && SUCCEEDED(pDevice->QueryInterface(&warp)) && device->IsNvShaderExtnOpCodeSupported(opCode);
+        }
     } else {
-        Com<ID3D12NvShaderPipelineDevice1> warp;
-        const bool warpOp = opCode == NV_EXTN_OP_GET_LANE_ID || opCode == NV_EXTN_OP_VOTE_ALL
-            || opCode == NV_EXTN_OP_VOTE_ANY || opCode == NV_EXTN_OP_VOTE_BALLOT;
-        *pSupported = mode == env::D3d12ShaderMode::Warp && warpOp && SUCCEEDED(pDevice->QueryInterface(&warp))
-            && device->IsNvShaderExtnOpCodeSupported(opCode);
+        *pSupported = false;
     }
 
     return Ok(str::format(n, " (", opCode, "/", fromCode(opCode), ": ", *pSupported ? "Supported)" : "Unsupported)"));
@@ -554,11 +560,15 @@ NVAPI_FUNCTION NvAPI_D3D12_CreateComputePipelineState(ID3D12Device* pDevice, con
             return IncompatibleStructVersion(n, slot->version);
 
         const auto mode = env::getD3d12ShaderMode();
-        if (mode == env::D3d12ShaderMode::Warp) {
-            Com<ID3D12NvShaderPipelineDevice1> device;
-            if (FAILED(pDevice->QueryInterface(&device)))
+        if (mode == env::D3d12ShaderMode::Default) {
+            Com<ID3D12NvShaderDefaultDevice> scoped;
+            Com<ID3D12NvShaderPipelineDevice1> warp;
+            if (SUCCEEDED(pDevice->QueryInterface(&scoped)))
+                hr = scoped->CreateComputePipelineStateWithSlot(pPSODesc, slot->uavSlot, slot->registerSpace, ppPSO);
+            else if (SUCCEEDED(pDevice->QueryInterface(&warp)))
+                hr = warp->CreateComputePipelineStateWithWarpSlot(pPSODesc, slot->uavSlot, slot->registerSpace, ppPSO);
+            else
                 return NoImplementation(n);
-            hr = device->CreateComputePipelineStateWithWarpSlot(pPSODesc, slot->uavSlot, slot->registerSpace, ppPSO);
         } else {
             Com<ID3D12NvShaderPipelineDevice> device;
             if (mode == env::D3d12ShaderMode::Disabled || FAILED(pDevice->QueryInterface(&device)))
