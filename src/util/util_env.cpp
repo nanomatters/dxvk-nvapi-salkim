@@ -197,7 +197,7 @@ namespace dxvk::env {
                 log::info("Enabling experimental support for D3D12 NvShader extensions");
                 return D3d12ShaderMode::All;
             }
-            return value.empty() ? D3d12ShaderMode::Warp : D3d12ShaderMode::Disabled;
+            return value.empty() ? D3d12ShaderMode::Default : D3d12ShaderMode::Disabled;
         }();
         return mode;
     }
