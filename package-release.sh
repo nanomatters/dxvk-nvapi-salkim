@@ -62,7 +62,9 @@ function prepare {
     src/nvapi_gpu.cpp             \
     src/nvapi_d3d.cpp             \
     src/nvapi_d3d11.cpp           \
+    src/nvapi_d3d11_vrs.cpp       \
     src/nvapi_d3d12.cpp           \
+    src/nvapi_d3d12_cluster.cpp   \
     src/nvapi_vulkan.cpp          \
     src/nvapi_interface.cpp       \
     src/nvapi_interface_private.h \
