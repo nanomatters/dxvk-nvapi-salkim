@@ -39,6 +39,7 @@ fs = import('fs')
 
 configure_file(
     configuration: {
+        'library_arch': (cpp.sizeof('void*') * 8).to_string(),
         'library_path_prefix': get_option('absolute_library_path') ? (fs.as_posix(get_option('prefix') / get_option('libdir')) + '/') : get_option('library_path_prefix'),
         'vkreflex_library_name': fs.name(vkreflex_layer.full_path()),
     },
