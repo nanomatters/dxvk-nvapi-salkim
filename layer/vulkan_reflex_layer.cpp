@@ -490,12 +490,9 @@ struct VkDeviceOverrides {
             return VK_ERROR_OUT_OF_HOST_MEMORY;
         }
         context.markers = {};
-        if ((vr = context.applySleepMode(dispatch, device)) != VK_SUCCESS) {
-            context.swapchains.pop_back();
-            dispatch.DestroySwapchainKHR(device, *pSwapchain, pAllocator);
-            *pSwapchain = VK_NULL_HANDLE;
-        }
-        return vr;
+        // LatencySleepDXVK retries the cached mode if restoring it fails.
+        context.applySleepMode(dispatch, device);
+        return VK_SUCCESS;
     }
 
     static void DestroySwapchainKHR(
