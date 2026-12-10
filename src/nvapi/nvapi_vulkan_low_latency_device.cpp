@@ -63,7 +63,7 @@ namespace dxvk {
             .flags = 0,
         };
 
-        VkSemaphore semaphore;
+        VkSemaphore semaphore = VK_NULL_HANDLE;
         auto vr = vkCreateSemaphore(device, &semaphoreCreateInfo, nullptr, &semaphore);
 
         return {semaphore, vr};
@@ -189,20 +189,21 @@ namespace dxvk {
             return {nullptr, VK_ERROR_INCOMPATIBLE_DRIVER};
         }
 
-        // If the Vulkan Reflex Layer is present it will enable VK_NV_low_latency2 which will let us query
-        // these function pointers.
-        VK_GET_DEVICE_PROC_ADDR(vkSetLatencySleepModeNV);
-        VK_GET_DEVICE_PROC_ADDR(vkLatencySleepNV);
-        VK_GET_DEVICE_PROC_ADDR(vkGetLatencyTimingsNV);
-        VK_GET_DEVICE_PROC_ADDR(vkSetLatencyMarkerNV);
+        VK_GET_DEVICE_PROC_ADDR(vkGetReflexSupportDXVK);
+        VK_GET_DEVICE_PROC_ADDR(vkSetLatencySleepModeDXVK);
+        VK_GET_DEVICE_PROC_ADDR(vkLatencySleepDXVK);
+        VK_GET_DEVICE_PROC_ADDR(vkGetLatencyTimingsDXVK);
+        VK_GET_DEVICE_PROC_ADDR(vkSetLatencyMarkerDXVK);
         VK_GET_DEVICE_PROC_ADDR(vkQueueNotifyOutOfBandNV);
 
-        if (!(vkSetLatencySleepModeNV && vkLatencySleepNV && vkGetLatencyTimingsNV && vkSetLatencyMarkerNV && vkQueueNotifyOutOfBandNV)) {
+        if (!(vkGetReflexSupportDXVK && vkSetLatencySleepModeDXVK && vkLatencySleepDXVK && vkGetLatencyTimingsDXVK && vkSetLatencyMarkerDXVK && vkQueueNotifyOutOfBandNV)) {
             log::info("Initializing Vulkan Low-Latency with VkNvLowLatency2 implementation failed, DXVK-NVAPI's Vulkan layer is not present");
             return {nullptr, VK_ERROR_EXTENSION_NOT_PRESENT};
         }
 
-        // VK_NV_low_latency2 was requested -> our compatibility layer is present
+        // Instance trampolines may exist even when this particular device is a pass-through.
+        if (auto result = vkGetReflexSupportDXVK(device); result != VK_SUCCESS)
+            return {nullptr, result};
 
         auto [semaphore, vr] = CreateVkSemaphore(device, vkCreateSemaphore);
 
@@ -215,10 +216,10 @@ namespace dxvk {
             device,
             semaphore,
             vkDestroySemaphore,
-            vkSetLatencySleepModeNV,
-            vkLatencySleepNV,
-            vkGetLatencyTimingsNV,
-            vkSetLatencyMarkerNV,
+            vkSetLatencySleepModeDXVK,
+            vkLatencySleepDXVK,
+            vkGetLatencyTimingsDXVK,
+            vkSetLatencyMarkerDXVK,
             vkQueueNotifyOutOfBandNV);
 
         log::info("Successfully initialized Vulkan Low-Latency with VkNvLowLatency2 implementation, DXVK-NVAPI's Vulkan layer is present");
@@ -229,36 +230,24 @@ namespace dxvk {
         VkDevice device,
         VkSemaphore semaphore,
         PFN_PARAM(vkDestroySemaphore),
-        PFN_PARAM(vkSetLatencySleepModeNV),
-        PFN_PARAM(vkLatencySleepNV),
-        PFN_PARAM(vkGetLatencyTimingsNV),
-        PFN_PARAM(vkSetLatencyMarkerNV),
+        PFN_PARAM(vkSetLatencySleepModeDXVK),
+        PFN_PARAM(vkLatencySleepDXVK),
+        PFN_PARAM(vkGetLatencyTimingsDXVK),
+        PFN_PARAM(vkSetLatencyMarkerDXVK),
         PFN_PARAM(vkQueueNotifyOutOfBandNV))
         : NvapiVulkanLowLatencyDevice(LowLatencyDeviceImplementation::LowLatency2, device, semaphore, vkDestroySemaphore),
-          PFN_INIT(vkSetLatencySleepModeNV),
-          PFN_INIT(vkLatencySleepNV),
-          PFN_INIT(vkGetLatencyTimingsNV),
-          PFN_INIT(vkSetLatencyMarkerNV),
+          PFN_INIT(vkSetLatencySleepModeDXVK),
+          PFN_INIT(vkLatencySleepDXVK),
+          PFN_INIT(vkGetLatencyTimingsDXVK),
+          PFN_INIT(vkSetLatencyMarkerDXVK),
           PFN_INIT(vkQueueNotifyOutOfBandNV) {}
 
     NvBool NvapiVulkanLowLatency2LayerDevice::GetLowLatencyModeImpl() {
         return m_lowLatencyMode ? NV_TRUE : NV_FALSE;
     }
 
-    static inline VkSwapchainKHR GetSwapchain(VkDevice device) {
-        // winevulkan expects valid Vulkan usage so it never checks if swapchains passed to VK_NV_low_latency2 functions
-        // are null handles or not, it just unconditionally dereferences them, and we just need our calls to make it
-        // to the Linux-side Vulkan layer without crashing in the meantime, this hack makes winevulkan happy enough
-        return reinterpret_cast<VkSwapchainKHR>(device);
-    }
-
     VkResult NvapiVulkanLowLatency2LayerDevice::SetLatencySleepModeImpl(std::nullptr_t) {
-        auto vr = m_vkSetLatencySleepModeNV(m_device, GetSwapchain(m_device), nullptr);
-
-        if (vr == VK_SUCCESS)
-            m_lowLatencyMode = false;
-
-        return vr;
+        return SetLatencySleepModeImpl(false, false, 0);
     }
 
     VkResult NvapiVulkanLowLatency2LayerDevice::SetLatencySleepModeImpl(bool lowLatencyMode, bool lowLatencyBoost, uint32_t minimumIntervalUs) {
@@ -270,7 +259,7 @@ namespace dxvk {
             .minimumIntervalUs = minimumIntervalUs,
         };
 
-        auto vr = m_vkSetLatencySleepModeNV(m_device, GetSwapchain(m_device), &info);
+        auto vr = m_vkSetLatencySleepModeDXVK(m_device, &info);
 
         if (vr == VK_SUCCESS)
             m_lowLatencyMode = lowLatencyMode;
@@ -279,14 +268,7 @@ namespace dxvk {
     }
 
     VkResult NvapiVulkanLowLatency2LayerDevice::LatencySleepImpl(uint64_t value) {
-        auto info = VkLatencySleepInfoNV{
-            .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV,
-            .pNext = nullptr,
-            .signalSemaphore = m_semaphore,
-            .value = value,
-        };
-
-        return m_vkLatencySleepNV(m_device, GetSwapchain(m_device), &info);
+        return m_vkLatencySleepDXVK(m_device, m_semaphore, value);
     }
 
     void NvapiVulkanLowLatency2LayerDevice::GetLatencyTimingsImpl(std::span<NV_VULKAN_LATENCY_RESULT_PARAMS_V1::vkFrameReport, 64> frameReports) {
@@ -304,7 +286,7 @@ namespace dxvk {
             .pTimings = latencyTimingsFrameReports.data(),
         };
 
-        m_vkGetLatencyTimingsNV(m_device, GetSwapchain(m_device), &info);
+        m_vkGetLatencyTimingsDXVK(m_device, &info);
 
         if (info.timingCount == 64) {
             for (size_t i = 0; i < 64; ++i) {
@@ -364,7 +346,7 @@ namespace dxvk {
             .marker = markerType,
         };
 
-        m_vkSetLatencyMarkerNV(m_device, GetSwapchain(m_device), &info);
+        m_vkSetLatencyMarkerDXVK(m_device, &info);
 
         return true;
     }

@@ -25,49 +25,52 @@ class VkDeviceMock {
     MAKE_MOCK3(vkSetLatencyMarkerLegacyNV, void(VkDevice, uint64_t, uint32_t));
     MAKE_MOCK2(vkGetSleepStatusLegacyNV, void(VkDevice, VkBool32*));
     MAKE_MOCK1(vkShutdownLatencyDeviceLegacyNV, void(VkDevice));
-    MAKE_MOCK3(vkSetLatencySleepModeNV, VkResult(VkDevice, VkSwapchainKHR, const VkLatencySleepModeInfoNV*));
-    MAKE_MOCK3(vkLatencySleepNV, VkResult(VkDevice, VkSwapchainKHR, const VkLatencySleepInfoNV*));
-    MAKE_MOCK3(vkGetLatencyTimingsNV, void(VkDevice, VkSwapchainKHR, VkGetLatencyMarkerInfoNV*));
-    MAKE_MOCK3(vkSetLatencyMarkerNV, void(VkDevice, VkSwapchainKHR, const VkSetLatencyMarkerInfoNV*));
+    MAKE_MOCK2(vkSetLatencySleepModeDXVK, VkResult(VkDevice, const VkLatencySleepModeInfoNV*));
+    MAKE_MOCK3(vkLatencySleepDXVK, VkResult(VkDevice, VkSemaphore, uint64_t));
+    MAKE_MOCK2(vkGetLatencyTimingsDXVK, void(VkDevice, VkGetLatencyMarkerInfoNV*));
+    MAKE_MOCK2(vkSetLatencyMarkerDXVK, void(VkDevice, const VkSetLatencyMarkerInfoNV*));
 
-    static VkResult CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSemaphore* pSemaphore) {
+    static VkResult VKAPI_CALL CreateSemaphore(VkDevice device, const VkSemaphoreCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSemaphore* pSemaphore) {
         return reinterpret_cast<VkDeviceMock*>(device)->vkCreateSemaphore(device, pCreateInfo, pAllocator, pSemaphore);
     }
-    static void DestroySemaphore(VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks* pAllocator) {
+    static void VKAPI_CALL DestroySemaphore(VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks* pAllocator) {
         reinterpret_cast<VkDeviceMock*>(device)->vkDestroySemaphore(device, semaphore, pAllocator);
     }
-    static VkResult SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* pSignalInfo) {
+    static VkResult VKAPI_CALL SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo* pSignalInfo) {
         return reinterpret_cast<VkDeviceMock*>(device)->vkSignalSemaphore(device, pSignalInfo);
     }
-    static void SetLatencySleepModeLegacyNV(VkDevice device, VkBool32 lowLatencyMode, VkBool32 lowLatencyBoost, uint32_t minimumIntervalUs) {
+    static void VKAPI_CALL SetLatencySleepModeLegacyNV(VkDevice device, VkBool32 lowLatencyMode, VkBool32 lowLatencyBoost, uint32_t minimumIntervalUs) {
         reinterpret_cast<VkDeviceMock*>(device)->vkSetLatencySleepModeLegacyNV(device, lowLatencyMode, lowLatencyBoost, minimumIntervalUs);
     }
-    static void LatencySleepLegacyNV(VkDevice device, VkSemaphore signalSemaphore, uint64_t value) {
+    static void VKAPI_CALL LatencySleepLegacyNV(VkDevice device, VkSemaphore signalSemaphore, uint64_t value) {
         reinterpret_cast<VkDeviceMock*>(device)->vkLatencySleepLegacyNV(device, signalSemaphore, value);
     }
-    static void GetLatencyTimingsLegacyNV(VkDevice device, void* pTimings) {
+    static void VKAPI_CALL GetLatencyTimingsLegacyNV(VkDevice device, void* pTimings) {
         reinterpret_cast<VkDeviceMock*>(device)->vkGetLatencyTimingsLegacyNV(device, pTimings);
     }
-    static void SetLatencyMarkerLegacyNV(VkDevice device, uint64_t frameID, uint32_t marker) {
+    static void VKAPI_CALL SetLatencyMarkerLegacyNV(VkDevice device, uint64_t frameID, uint32_t marker) {
         reinterpret_cast<VkDeviceMock*>(device)->vkSetLatencyMarkerLegacyNV(device, frameID, marker);
     }
-    static void GetSleepStatusLegacyNV(VkDevice device, VkBool32* pLowLatencyMode) {
+    static void VKAPI_CALL GetSleepStatusLegacyNV(VkDevice device, VkBool32* pLowLatencyMode) {
         reinterpret_cast<VkDeviceMock*>(device)->vkGetSleepStatusLegacyNV(device, pLowLatencyMode);
     }
-    static void ShutdownLatencyDeviceLegacyNV(VkDevice device) {
+    static void VKAPI_CALL ShutdownLatencyDeviceLegacyNV(VkDevice device) {
         reinterpret_cast<VkDeviceMock*>(device)->vkShutdownLatencyDeviceLegacyNV(device);
     }
-    static VkResult SetLatencySleepModeNV(VkDevice device, VkSwapchainKHR swapchain, const VkLatencySleepModeInfoNV* pSleepModeInfo) {
-        return reinterpret_cast<VkDeviceMock*>(device)->vkSetLatencySleepModeNV(device, swapchain, pSleepModeInfo);
+    static VkResult VKAPI_CALL UnsupportedReflex(VkDevice) { return VK_ERROR_EXTENSION_NOT_PRESENT; }
+    static VkResult VKAPI_CALL GetReflexSupportDXVK(VkDevice) { return VK_SUCCESS; }
+
+    static VkResult VKAPI_CALL SetLatencySleepModeDXVK(VkDevice device, const VkLatencySleepModeInfoNV* pSleepModeInfo) {
+        return reinterpret_cast<VkDeviceMock*>(device)->vkSetLatencySleepModeDXVK(device, pSleepModeInfo);
     }
-    static VkResult LatencySleepNV(VkDevice device, VkSwapchainKHR swapchain, const VkLatencySleepInfoNV* pSleepInfo) {
-        return reinterpret_cast<VkDeviceMock*>(device)->vkLatencySleepNV(device, swapchain, pSleepInfo);
+    static VkResult VKAPI_CALL LatencySleepDXVK(VkDevice device, VkSemaphore semaphore, uint64_t value) {
+        return reinterpret_cast<VkDeviceMock*>(device)->vkLatencySleepDXVK(device, semaphore, value);
     }
-    static void GetLatencyTimingsNV(VkDevice device, VkSwapchainKHR swapchain, VkGetLatencyMarkerInfoNV* pLatencyMarkerInfo) {
-        reinterpret_cast<VkDeviceMock*>(device)->vkGetLatencyTimingsNV(device, swapchain, pLatencyMarkerInfo);
+    static void VKAPI_CALL GetLatencyTimingsDXVK(VkDevice device, VkGetLatencyMarkerInfoNV* pLatencyMarkerInfo) {
+        reinterpret_cast<VkDeviceMock*>(device)->vkGetLatencyTimingsDXVK(device, pLatencyMarkerInfo);
     }
-    static void SetLatencyMarkerNV(VkDevice device, VkSwapchainKHR swapchain, const VkSetLatencyMarkerInfoNV* pLatencyMarkerInfo) {
-        reinterpret_cast<VkDeviceMock*>(device)->vkSetLatencyMarkerNV(device, swapchain, pLatencyMarkerInfo);
+    static void VKAPI_CALL SetLatencyMarkerDXVK(VkDevice device, const VkSetLatencyMarkerInfoNV* pLatencyMarkerInfo) {
+        reinterpret_cast<VkDeviceMock*>(device)->vkSetLatencyMarkerDXVK(device, pLatencyMarkerInfo);
     }
 };
 
@@ -83,10 +86,10 @@ class VkQueueMock {
     MAKE_MOCK2(vkQueueNotifyOutOfBandLegacyNV, void(VkQueue, uint32_t));
     MAKE_MOCK2(vkQueueNotifyOutOfBandNV, void(VkQueue, const VkOutOfBandQueueTypeInfoNV*));
 
-    static void QueueNotifyOutOfBandLegacyNV(VkQueue queue, uint32_t queueType) {
+    static void VKAPI_CALL QueueNotifyOutOfBandLegacyNV(VkQueue queue, uint32_t queueType) {
         reinterpret_cast<VkQueueMock*>(queue)->vkQueueNotifyOutOfBandLegacyNV(queue, queueType);
     }
-    static void QueueNotifyOutOfBandNV(VkQueue queue, const VkOutOfBandQueueTypeInfoNV* pQueueTypeInfo) {
+    static void VKAPI_CALL QueueNotifyOutOfBandNV(VkQueue queue, const VkOutOfBandQueueTypeInfoNV* pQueueTypeInfo) {
         reinterpret_cast<VkQueueMock*>(queue)->vkQueueNotifyOutOfBandNV(queue, pQueueTypeInfo);
     }
 };
@@ -135,7 +138,7 @@ class VkMock final : public mock_interface<dxvk::Vk> {
                 .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::ShutdownLatencyDeviceLegacyNV))};
     }
 
-    [[nodiscard]] static std::array<std::unique_ptr<expectation>, 13> ConfigureLL2PFN(VkMock& mock) {
+    [[nodiscard]] static std::array<std::unique_ptr<expectation>, 14> ConfigureLL2PFN(VkMock& mock) {
         return {
             NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkSignalSemaphore"))))
                 .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::SignalSemaphore)),
@@ -153,14 +156,16 @@ class VkMock final : public mock_interface<dxvk::Vk> {
                 .RETURN(nullptr),
             NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkShutdownLatencyDeviceLegacyNV"))))
                 .RETURN(nullptr),
-            NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeNV"))))
-                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::SetLatencySleepModeNV)),
-            NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepNV"))))
-                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::LatencySleepNV)),
-            NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsNV"))))
-                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::GetLatencyTimingsNV)),
-            NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerNV"))))
-                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::SetLatencyMarkerNV)),
+            NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkGetReflexSupportDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::GetReflexSupportDXVK)),
+            NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::SetLatencySleepModeDXVK)),
+            NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::LatencySleepDXVK)),
+            NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::GetLatencyTimingsDXVK)),
+            NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::SetLatencyMarkerDXVK)),
             NAMED_ALLOW_CALL(mock, GetDeviceProcAddr(_, eq(std::string_view("vkQueueNotifyOutOfBandNV"))))
                 .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkQueueMock::QueueNotifyOutOfBandNV))};
     }

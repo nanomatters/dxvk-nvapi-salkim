@@ -1,9 +1,11 @@
 #include <algorithm>
+#include <bit>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -33,6 +35,8 @@
 #define VKAPI_ATTR
 
 #include <vkroots.h>
+
+#include "reflex_device.h"
 
 #define LOG_CHANNEL "vkreflex_layer"
 #include "log.h"
@@ -104,8 +108,26 @@ struct ReflexMarker {
 };
 
 struct ReflexDeviceContextData {
-    VkSwapchainKHR swapchain;
-    VkLatencySleepModeInfoNV latencySleepModeInfo;
+    std::mutex mutex;
+    std::vector<VkSwapchainKHR> swapchains;
+    VkSwapchainKHR configuredSwapchain{};
+    VkLatencySleepModeInfoNV latencySleepModeInfo{};
+    bool coreTimeline{};
+
+    VkSwapchainKHR activeSwapchain() const {
+        return swapchains.size() == 1 ? swapchains.front() : VK_NULL_HANDLE;
+    }
+
+    VkResult applySleepMode(const vkroots::VkDeviceDispatch& dispatch, VkDevice device) {
+        const auto swapchain = activeSwapchain();
+        if (!swapchain || configuredSwapchain == swapchain || !latencySleepModeInfo.sType)
+            return VK_SUCCESS;
+        auto result = dispatch.SetLatencySleepModeNV(device, swapchain, &latencySleepModeInfo);
+        if (result == VK_SUCCESS)
+            configuredSwapchain = swapchain;
+        return result;
+    }
+
     struct
     {
         ReflexMarker simulation;
@@ -149,6 +171,24 @@ static uint64_t GetFrameId(const ReflexDeviceContextData& deviceContext, bool pr
     return 0;
 }
 
+// Copy marker state under the same lock used by the device-scoped commands.
+// Queue submission and presentation may block, so call the driver after unlocking.
+static uint64_t GetQueueFrameId(const vkroots::VkQueueDispatch& dispatch, bool present, VkSwapchainKHR* swapchain = nullptr) {
+    auto& context = dispatch.pDeviceDispatch->UserData.cast<ReflexDeviceContextData>();
+    std::scoped_lock lock(context.mutex);
+    auto active = context.activeSwapchain();
+    if (swapchain)
+        *swapchain = active;
+    if (!active || !context.latencySleepModeInfo.lowLatencyMode)
+        return 0;
+    bool outOfBand = false;
+    if (dispatch.UserData) {
+        auto& queue = dispatch.UserData.cast<ReflexQueueContextData>();
+        outOfBand = present ? queue.outOfBandPresent : queue.outOfBandRenderSubmit;
+    }
+    return GetFrameId(context, present, outOfBand);
+}
+
 using PFN_VkDeviceDispatchWaitSemaphores = decltype(&vkroots::VkDeviceDispatch::WaitSemaphores);
 
 static VkResult WaitSemaphores(
@@ -167,12 +207,12 @@ static VkResult WaitSemaphores(
                     device, pWaitInfo, pWaitInfo->flags, pWaitInfo->semaphoreCount, timeout);
                 break;
             case 1:
-                TRACE("(%p, %p { %" PRIu32 ", %" PRIu32 ", [%p], [%" PRIu64 "] }, %" PRIu64 ")",
-                    device, pWaitInfo, pWaitInfo->flags, pWaitInfo->semaphoreCount, pWaitInfo->pSemaphores[0], pWaitInfo->pValues[0], timeout);
+                TRACE("(%p, %p { %" PRIu32 ", %" PRIu32 ", [0x%" PRIx64 "], [%" PRIu64 "] }, %" PRIu64 ")",
+                    device, pWaitInfo, pWaitInfo->flags, pWaitInfo->semaphoreCount, std::bit_cast<uint64_t>(pWaitInfo->pSemaphores[0]), pWaitInfo->pValues[0], timeout);
                 break;
             default:
-                TRACE("(%p, %p { %" PRIu32 ", %" PRIu32 ", [%p, ...], [%" PRIu64 ", ...] }, %" PRIu64 ")",
-                    device, pWaitInfo, pWaitInfo->flags, pWaitInfo->semaphoreCount, pWaitInfo->pSemaphores[0], pWaitInfo->pValues[0], timeout);
+                TRACE("(%p, %p { %" PRIu32 ", %" PRIu32 ", [0x%" PRIx64 ", ...], [%" PRIu64 ", ...] }, %" PRIu64 ")",
+                    device, pWaitInfo, pWaitInfo->flags, pWaitInfo->semaphoreCount, std::bit_cast<uint64_t>(pWaitInfo->pSemaphores[0]), pWaitInfo->pValues[0], timeout);
                 break;
         }
     } else {
@@ -207,14 +247,11 @@ static VkResult QueueSubmit2(
     if (!dispatch.pDeviceDispatch->UserData)
         return std::invoke(queueSubmit2, dispatch, queue, submitCount, pSubmits, fence);
 
-    auto& deviceContext = dispatch.pDeviceDispatch->UserData.cast<ReflexDeviceContextData>();
-    auto outOfBandRenderSubmit = dispatch.UserData ? dispatch.UserData.cast<ReflexQueueContextData>().outOfBandRenderSubmit : false;
+    if (pSubmits && submitCount) {
+        uint64_t id = ::GetQueueFrameId(dispatch, false);
 
-    if (deviceContext.latencySleepModeInfo.lowLatencyMode && pSubmits && submitCount) {
-        uint64_t id = ::GetFrameId(deviceContext, false, outOfBandRenderSubmit);
-
-        TRACE("(%p, %" PRIu32 ", %p, %p) frameID = %" PRIu64 ", oob = %d",
-            queue, submitCount, pSubmits, fence, id, outOfBandRenderSubmit);
+        TRACE("(%p, %" PRIu32 ", %p, %p) frameID = %" PRIu64,
+            queue, submitCount, pSubmits, fence, id);
 
         if (id) {
             auto submitInfos = std::vector<VkSubmitInfo2>{
@@ -225,6 +262,8 @@ static VkResult QueueSubmit2(
             auto latencySubmissionPresentIds = std::vector<VkLatencySubmissionPresentIdNV>{submitCount};
 
             for (auto i = 0u; i < submitCount; ++i) {
+                if (vkroots::FindInChain<VkLatencySubmissionPresentIdNV>(submitInfos[i].pNext))
+                    continue;
                 auto info = &latencySubmissionPresentIds[i];
 
                 info->sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV;
@@ -339,7 +378,7 @@ struct VkInstanceOverrides {
 
         // Revision 2 of the original extension implements the device-scoped NVAPI contract directly.
         const bool native = supports(ll, 2);
-        if (!native && !supports(ll2, 2))
+        if (!native && (!supports(ll2, 2) || !requested(VK_KHR_SWAPCHAIN_EXTENSION_NAME)))
             return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
 
         VkPhysicalDeviceProperties gpu;
@@ -399,8 +438,11 @@ struct VkInstanceOverrides {
         if (vr != VK_SUCCESS)
             return vr;
 
-        if (!native)
-            vkroots::LookupDispatch(*pDevice)->UserData.emplace<ReflexDeviceContextData>();
+        if (!native) {
+            auto& data = vkroots::LookupDispatch(*pDevice)->UserData;
+            data.emplace<ReflexDeviceContextData>();
+            data.cast<ReflexDeviceContextData>().coreTimeline = coreTimeline;
+        }
 
         INFO("Using %s Reflex implementation (%s/%s)", native ? "native" : "swapchain",
             context.applicationName.c_str(), context.engineName.c_str());
@@ -427,24 +469,32 @@ struct VkDeviceOverrides {
             .latencyModeEnable = VK_TRUE,
         };
 
-        info.pNext = &swapchainLatencyCreateInfo;
+        auto requestedLatency = vkroots::FindInChain<VkSwapchainLatencyCreateInfoNV>(info.pNext);
+        if (!requestedLatency)
+            info.pNext = &swapchainLatencyCreateInfo;
 
+        std::scoped_lock lock(context.mutex);
+        // Vulkan retires oldSwapchain even if creating the replacement fails.
+        std::erase(context.swapchains, info.oldSwapchain);
+        if (context.configuredSwapchain == info.oldSwapchain)
+            context.configuredSwapchain = VK_NULL_HANDLE;
         auto vr = dispatch.CreateSwapchainKHR(device, &info, pAllocator, pSwapchain);
+        if (vr != VK_SUCCESS || (requestedLatency && !requestedLatency->latencyModeEnable))
+            return vr;
 
-        if (vr == VK_SUCCESS) {
-            if (context.latencySleepModeInfo.sType == VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV) {
-                vr = dispatch.SetLatencySleepModeNV(device, *pSwapchain, &context.latencySleepModeInfo);
-
-                if (vr != VK_SUCCESS) {
-                    dispatch.DestroySwapchainKHR(device, *pSwapchain, pAllocator);
-
-                    return vr;
-                }
-            }
-
-            context.swapchain = *pSwapchain;
+        try {
+            context.swapchains.push_back(*pSwapchain);
+        } catch (const std::bad_alloc&) {
+            dispatch.DestroySwapchainKHR(device, *pSwapchain, pAllocator);
+            *pSwapchain = VK_NULL_HANDLE;
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
         }
-
+        context.markers = {};
+        if ((vr = context.applySleepMode(dispatch, device)) != VK_SUCCESS) {
+            context.swapchains.pop_back();
+            dispatch.DestroySwapchainKHR(device, *pSwapchain, pAllocator);
+            *pSwapchain = VK_NULL_HANDLE;
+        }
         return vr;
     }
 
@@ -453,12 +503,17 @@ struct VkDeviceOverrides {
         VkDevice device,
         VkSwapchainKHR swapchain,
         const VkAllocationCallbacks* pAllocator) {
-        dispatch.DestroySwapchainKHR(device, swapchain, pAllocator);
-
         if (dispatch.UserData) {
-            if (auto& context = dispatch.UserData.cast<ReflexDeviceContextData>(); context.swapchain == swapchain)
-                context.swapchain = VK_NULL_HANDLE;
+            auto& context = dispatch.UserData.cast<ReflexDeviceContextData>();
+            std::scoped_lock lock(context.mutex);
+            if (std::erase(context.swapchains, swapchain))
+                context.markers = {};
+            if (context.configuredSwapchain == swapchain)
+                context.configuredSwapchain = VK_NULL_HANDLE;
+            // A previously ambiguous device may now have a single remaining swapchain.
+            context.applySleepMode(dispatch, device);
         }
+        dispatch.DestroySwapchainKHR(device, swapchain, pAllocator);
     }
 
     static VkResult WaitSemaphores(
@@ -489,14 +544,11 @@ struct VkDeviceOverrides {
         if (!dispatch.pDeviceDispatch->UserData)
             return dispatch.QueueSubmit(queue, submitCount, pSubmits, fence);
 
-        auto& deviceContext = dispatch.pDeviceDispatch->UserData.cast<ReflexDeviceContextData>();
-        auto outOfBandRenderSubmit = dispatch.UserData ? dispatch.UserData.cast<ReflexQueueContextData>().outOfBandRenderSubmit : false;
+        if (pSubmits && submitCount) {
+            uint64_t id = ::GetQueueFrameId(dispatch, false);
 
-        if (deviceContext.latencySleepModeInfo.lowLatencyMode && pSubmits && submitCount) {
-            uint64_t id = ::GetFrameId(deviceContext, false, outOfBandRenderSubmit);
-
-            TRACE("(%p, %" PRIu32 ", %p, %p) frameID = %" PRIu64 ", oob = %d",
-                queue, submitCount, pSubmits, fence, id, outOfBandRenderSubmit);
+            TRACE("(%p, %" PRIu32 ", %p, %p) frameID = %" PRIu64,
+                queue, submitCount, pSubmits, fence, id);
 
             if (id) {
                 auto submitInfos = std::vector<VkSubmitInfo>{
@@ -507,6 +559,8 @@ struct VkDeviceOverrides {
                 auto latencySubmissionPresentIds = std::vector<VkLatencySubmissionPresentIdNV>{submitCount};
 
                 for (auto i = 0u; i < submitCount; ++i) {
+                    if (vkroots::FindInChain<VkLatencySubmissionPresentIdNV>(submitInfos[i].pNext))
+                        continue;
                     auto info = &latencySubmissionPresentIds[i];
 
                     info->sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV;
@@ -549,21 +603,19 @@ struct VkDeviceOverrides {
         if (!dispatch.pDeviceDispatch->UserData)
             return dispatch.QueuePresentKHR(queue, pPresentInfo);
 
-        auto& deviceContext = dispatch.pDeviceDispatch->UserData.cast<ReflexDeviceContextData>();
-        auto outOfBandPresent = dispatch.UserData ? dispatch.UserData.cast<ReflexQueueContextData>().outOfBandPresent : false;
-
-        if (deviceContext.latencySleepModeInfo.lowLatencyMode && pPresentInfo && pPresentInfo->pSwapchains && pPresentInfo->swapchainCount) {
+        if (pPresentInfo && pPresentInfo->pSwapchains && pPresentInfo->swapchainCount) {
             uint32_t i;
-            uint64_t id = ::GetFrameId(deviceContext, true, outOfBandPresent);
+            VkSwapchainKHR activeSwapchain;
+            uint64_t id = ::GetQueueFrameId(dispatch, true, &activeSwapchain);
 
-            TRACE("(%p, %p) frameID = %" PRIu64 ", oob = %d",
-                queue, pPresentInfo, id, outOfBandPresent);
+            TRACE("(%p, %p) frameID = %" PRIu64,
+                queue, pPresentInfo, id);
 
             if (!id)
                 goto end;
 
             for (i = 0; i < pPresentInfo->swapchainCount; ++i) {
-                if (pPresentInfo->pSwapchains[i] == deviceContext.swapchain)
+                if (pPresentInfo->pSwapchains[i] == activeSwapchain)
                     break;
             }
 
@@ -578,7 +630,7 @@ struct VkDeviceOverrides {
                 else if (pid->pPresentIds[i] != id)
                     WARN("found VkPresentIdKHR (%" PRIu64 ") that does not match Reflex frame ID (%" PRIu64 ")", pid->pPresentIds[i], id);
             } else {
-                auto presentIds = std::vector<uint64_t>{pPresentInfo->swapchainCount};
+                std::vector<uint64_t> presentIds(pPresentInfo->swapchainCount);
 
                 presentIds[i] = id;
 
@@ -600,169 +652,6 @@ struct VkDeviceOverrides {
         return dispatch.QueuePresentKHR(queue, pPresentInfo);
     }
 
-    static VkResult SetLatencySleepModeNV(
-        const vkroots::VkDeviceDispatch& dispatch,
-        VkDevice device,
-        VkSwapchainKHR swapchain,
-        const VkLatencySleepModeInfoNV* pSleepModeInfo) {
-        if (!dispatch.UserData)
-            return dispatch.SetLatencySleepModeNV(device, swapchain, pSleepModeInfo);
-
-        auto& context = dispatch.UserData.cast<ReflexDeviceContextData>();
-
-        if (pSleepModeInfo)
-            TRACE("(%p, %p = %p, %p { %" PRIu32 ", %" PRIu32 ", %" PRIu32 " })",
-                device, swapchain, context.swapchain, pSleepModeInfo, pSleepModeInfo->lowLatencyMode, pSleepModeInfo->lowLatencyBoost, pSleepModeInfo->minimumIntervalUs);
-        else
-            TRACE("(%p, %p = %p, %p)",
-                device, swapchain, context.swapchain, pSleepModeInfo);
-
-        swapchain = context.swapchain;
-
-        auto vr = VK_SUCCESS;
-
-        if (swapchain)
-            vr = dispatch.SetLatencySleepModeNV(device, swapchain, pSleepModeInfo);
-
-        if (vr == VK_SUCCESS) {
-            if (pSleepModeInfo) {
-                context.latencySleepModeInfo = *pSleepModeInfo;
-                context.latencySleepModeInfo.pNext = nullptr;
-            } else {
-                context.latencySleepModeInfo = VkLatencySleepModeInfoNV{};
-            }
-        }
-
-        return vr;
-    }
-
-    static VkResult LatencySleepNV(
-        const vkroots::VkDeviceDispatch& dispatch,
-        VkDevice device,
-        VkSwapchainKHR swapchain,
-        const VkLatencySleepInfoNV* pSleepInfo) {
-        if (!pSleepInfo)
-            return VK_ERROR_UNKNOWN;
-
-        if (!dispatch.UserData)
-            return dispatch.LatencySleepNV(device, swapchain, pSleepInfo);
-
-        auto& context = dispatch.UserData.cast<ReflexDeviceContextData>();
-
-        TRACE("(%p, %p = %p, %p { %p, %" PRIu64 " })",
-            device, swapchain, context.swapchain, pSleepInfo, pSleepInfo->signalSemaphore, pSleepInfo->value);
-
-        swapchain = context.swapchain;
-
-        if (swapchain)
-            return dispatch.LatencySleepNV(device, swapchain, pSleepInfo);
-
-        auto semaphoreSignalInfo = VkSemaphoreSignalInfo{
-            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
-            .semaphore = pSleepInfo->signalSemaphore,
-            .value = pSleepInfo->value,
-        };
-
-        return dispatch.SignalSemaphore(device, &semaphoreSignalInfo);
-    }
-
-    static void SetLatencyMarkerNV(
-        const vkroots::VkDeviceDispatch& dispatch,
-        VkDevice device,
-        VkSwapchainKHR swapchain,
-        const VkSetLatencyMarkerInfoNV* pLatencyMarkerInfo) {
-        if (!pLatencyMarkerInfo)
-            return;
-
-        if (!dispatch.UserData) {
-            dispatch.SetLatencyMarkerNV(device, swapchain, pLatencyMarkerInfo);
-            return;
-        }
-
-        auto& context = dispatch.UserData.cast<ReflexDeviceContextData>();
-
-        TRACE("(%p, %p = %p, %p { %" PRIu64 ", %s })",
-            device, swapchain, context.swapchain, pLatencyMarkerInfo, pLatencyMarkerInfo->presentID, vkroots::helpers::enumString(pLatencyMarkerInfo->marker));
-
-        swapchain = context.swapchain;
-
-        if (swapchain)
-            dispatch.SetLatencyMarkerNV(device, swapchain, pLatencyMarkerInfo);
-
-        if (!injectFrameIDs)
-            return;
-
-        switch (pLatencyMarkerInfo->marker) {
-            case VK_LATENCY_MARKER_SIMULATION_START_NV:
-                context.markers.simulation.id = pLatencyMarkerInfo->presentID;
-                context.markers.simulation.ongoing = true;
-                break;
-            case VK_LATENCY_MARKER_SIMULATION_END_NV:
-                context.markers.simulation.ongoing = false;
-                break;
-            case VK_LATENCY_MARKER_RENDERSUBMIT_START_NV:
-                context.markers.renderSubmit.id = pLatencyMarkerInfo->presentID;
-                context.markers.renderSubmit.ongoing = true;
-                break;
-            case VK_LATENCY_MARKER_RENDERSUBMIT_END_NV:
-                context.markers.renderSubmit.ongoing = false;
-                break;
-            case VK_LATENCY_MARKER_PRESENT_START_NV:
-                context.markers.present.id = pLatencyMarkerInfo->presentID;
-                context.markers.present.ongoing = true;
-                break;
-            case VK_LATENCY_MARKER_PRESENT_END_NV:
-                context.markers.present.ongoing = false;
-                break;
-            case VK_LATENCY_MARKER_INPUT_SAMPLE_NV:
-                break;
-            case VK_LATENCY_MARKER_TRIGGER_FLASH_NV:
-                break;
-            case VK_LATENCY_MARKER_OUT_OF_BAND_RENDERSUBMIT_START_NV:
-                context.markers.outOfBandRenderSubmit.id = pLatencyMarkerInfo->presentID;
-                context.markers.outOfBandRenderSubmit.ongoing = true;
-                break;
-            case VK_LATENCY_MARKER_OUT_OF_BAND_RENDERSUBMIT_END_NV:
-                context.markers.outOfBandRenderSubmit.ongoing = false;
-                break;
-            case VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_START_NV:
-                context.markers.outOfBandPresent.id = pLatencyMarkerInfo->presentID;
-                context.markers.outOfBandPresent.ongoing = true;
-                break;
-            case VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_END_NV:
-                context.markers.outOfBandPresent.ongoing = false;
-                break;
-            default:
-                break;
-        }
-    }
-
-    static void GetLatencyTimingsNV(
-        const vkroots::VkDeviceDispatch& dispatch,
-        VkDevice device,
-        VkSwapchainKHR swapchain,
-        VkGetLatencyMarkerInfoNV* pLatencyMarkerInfo) {
-        if (!pLatencyMarkerInfo)
-            return;
-
-        if (!dispatch.UserData) {
-            dispatch.GetLatencyTimingsNV(device, swapchain, pLatencyMarkerInfo);
-            return;
-        }
-
-        auto& context = dispatch.UserData.cast<ReflexDeviceContextData>();
-
-        TRACE("(%p, %p = %p, %p { %" PRIu32 ", %p })",
-            device, swapchain, context.swapchain, pLatencyMarkerInfo, pLatencyMarkerInfo->timingCount, pLatencyMarkerInfo->pTimings);
-
-        swapchain = context.swapchain;
-
-        if (swapchain)
-            dispatch.GetLatencyTimingsNV(device, swapchain, pLatencyMarkerInfo);
-        else
-            pLatencyMarkerInfo->timingCount = 0;
-    }
-
     static void QueueNotifyOutOfBandNV(
         const vkroots::VkQueueDispatch& dispatch,
         VkQueue queue,
@@ -775,8 +664,10 @@ struct VkDeviceOverrides {
 
         dispatch.QueueNotifyOutOfBandNV(queue, pQueueTypeInfo);
 
-        if (!injectFrameIDs)
+        if (!injectFrameIDs || !dispatch.pDeviceDispatch->UserData)
             return;
+        auto& deviceContext = dispatch.pDeviceDispatch->UserData.cast<ReflexDeviceContextData>();
+        std::scoped_lock lock(deviceContext.mutex);
 
         if (!dispatch.UserData)
             dispatch.UserData.emplace<ReflexQueueContextData>();
@@ -796,4 +687,160 @@ struct VkDeviceOverrides {
     }
 };
 
-VKROOTS_DEFINE_LAYER_INTERFACES(VkInstanceOverrides, VkDeviceOverrides);
+// Device-scoped calls are private to NVAPI. Applications calling NV_low_latency2
+// continue down the normal dispatch chain with their own swapchain.
+static VkResult VKAPI_CALL GetReflexSupportDXVK(VkDevice device) {
+    return vkroots::LookupDispatch(device)->UserData ? VK_SUCCESS : VK_ERROR_EXTENSION_NOT_PRESENT;
+}
+
+static VkResult VKAPI_CALL SetLatencySleepModeDXVK(VkDevice device, const VkLatencySleepModeInfoNV* info) {
+    auto& dispatch = *vkroots::LookupDispatch(device);
+    if (!dispatch.UserData)
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    auto& context = dispatch.UserData.cast<ReflexDeviceContextData>();
+    std::scoped_lock lock(context.mutex);
+    auto swapchain = context.activeSwapchain();
+    if (swapchain) {
+        auto vr = dispatch.SetLatencySleepModeNV(device, swapchain, info);
+        if (vr != VK_SUCCESS)
+            return vr;
+    }
+    context.configuredSwapchain = swapchain;
+    context.latencySleepModeInfo = *info;
+    context.latencySleepModeInfo.pNext = nullptr;
+    return VK_SUCCESS;
+}
+
+static VkResult VKAPI_CALL LatencySleepDXVK(VkDevice device, VkSemaphore semaphore, uint64_t value) {
+    auto& dispatch = *vkroots::LookupDispatch(device);
+    if (!dispatch.UserData)
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    auto& context = dispatch.UserData.cast<ReflexDeviceContextData>();
+    std::scoped_lock lock(context.mutex);
+    if (auto swapchain = context.activeSwapchain()) {
+        auto vr = context.applySleepMode(dispatch, device);
+        if (vr != VK_SUCCESS)
+            return vr;
+        VkLatencySleepInfoNV info{VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV, nullptr, semaphore, value};
+        return dispatch.LatencySleepNV(device, swapchain, &info);
+    }
+    VkSemaphoreSignalInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, nullptr, semaphore, value};
+    return context.coreTimeline ? dispatch.SignalSemaphore(device, &signal) : dispatch.SignalSemaphoreKHR(device, &signal);
+}
+
+static void VKAPI_CALL SetLatencyMarkerDXVK(VkDevice device, const VkSetLatencyMarkerInfoNV* pLatencyMarkerInfo) {
+    auto& dispatch = *vkroots::LookupDispatch(device);
+    if (!dispatch.UserData)
+        return;
+    auto& context = dispatch.UserData.cast<ReflexDeviceContextData>();
+    std::scoped_lock lock(context.mutex);
+    if (auto swapchain = context.activeSwapchain())
+        dispatch.SetLatencyMarkerNV(device, swapchain, pLatencyMarkerInfo);
+    else
+        return;
+
+    if (!injectFrameIDs)
+        return;
+
+    switch (pLatencyMarkerInfo->marker) {
+        case VK_LATENCY_MARKER_SIMULATION_START_NV:
+            context.markers.simulation.id = pLatencyMarkerInfo->presentID;
+            context.markers.simulation.ongoing = true;
+            break;
+        case VK_LATENCY_MARKER_SIMULATION_END_NV:
+            context.markers.simulation.ongoing = false;
+            break;
+        case VK_LATENCY_MARKER_RENDERSUBMIT_START_NV:
+            context.markers.renderSubmit.id = pLatencyMarkerInfo->presentID;
+            context.markers.renderSubmit.ongoing = true;
+            break;
+        case VK_LATENCY_MARKER_RENDERSUBMIT_END_NV:
+            context.markers.renderSubmit.ongoing = false;
+            break;
+        case VK_LATENCY_MARKER_PRESENT_START_NV:
+            context.markers.present.id = pLatencyMarkerInfo->presentID;
+            context.markers.present.ongoing = true;
+            break;
+        case VK_LATENCY_MARKER_PRESENT_END_NV:
+            context.markers.present.ongoing = false;
+            break;
+        case VK_LATENCY_MARKER_INPUT_SAMPLE_NV:
+            break;
+        case VK_LATENCY_MARKER_TRIGGER_FLASH_NV:
+            break;
+        case VK_LATENCY_MARKER_OUT_OF_BAND_RENDERSUBMIT_START_NV:
+            context.markers.outOfBandRenderSubmit.id = pLatencyMarkerInfo->presentID;
+            context.markers.outOfBandRenderSubmit.ongoing = true;
+            break;
+        case VK_LATENCY_MARKER_OUT_OF_BAND_RENDERSUBMIT_END_NV:
+            context.markers.outOfBandRenderSubmit.ongoing = false;
+            break;
+        case VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_START_NV:
+            context.markers.outOfBandPresent.id = pLatencyMarkerInfo->presentID;
+            context.markers.outOfBandPresent.ongoing = true;
+            break;
+        case VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_END_NV:
+            context.markers.outOfBandPresent.ongoing = false;
+            break;
+        default:
+            break;
+    }
+}
+
+static void VKAPI_CALL GetLatencyTimingsDXVK(VkDevice device, VkGetLatencyMarkerInfoNV* info) {
+    auto& dispatch = *vkroots::LookupDispatch(device);
+    if (dispatch.UserData) {
+        auto& context = dispatch.UserData.cast<ReflexDeviceContextData>();
+        std::scoped_lock lock(context.mutex);
+        if (auto swapchain = context.activeSwapchain()) {
+            dispatch.GetLatencyTimingsNV(device, swapchain, info);
+            return;
+        }
+    }
+    info->timingCount = 0;
+}
+
+static PFN_vkVoidFunction GetReflexProc(const char* name) {
+#define REFLEX_PROC(func) if (!strcmp(name, "vk" #func)) return reinterpret_cast<PFN_vkVoidFunction>(static_cast<PFN_vk##func>(&func))
+    REFLEX_PROC(GetReflexSupportDXVK);
+    REFLEX_PROC(SetLatencySleepModeDXVK);
+    REFLEX_PROC(LatencySleepDXVK);
+    REFLEX_PROC(SetLatencyMarkerDXVK);
+    REFLEX_PROC(GetLatencyTimingsDXVK);
+#undef REFLEX_PROC
+    return nullptr;
+}
+
+static PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, const char* name) {
+    if (!strcmp(name, "vkGetDeviceProcAddr"))
+        return reinterpret_cast<PFN_vkVoidFunction>(&GetDeviceProcAddr);
+    if (auto proc = GetReflexProc(name))
+        return vkroots::LookupDispatch(device)->UserData ? proc : nullptr;
+    if (!strcmp(name, "vkQueueNotifyOutOfBandNV")) {
+        auto dispatch = vkroots::LookupDispatch(device);
+        if (!dispatch->UserData)
+            return dispatch->GetDeviceProcAddr(device, name);
+    }
+    return vkroots::GetDeviceProcAddr<VkInstanceOverrides, VkDeviceOverrides>(device, name);
+}
+
+static PFN_vkVoidFunction VKAPI_CALL GetInstanceProcAddr(VkInstance instance, const char* name) {
+    if (!strcmp(name, "vkGetInstanceProcAddr"))
+        return reinterpret_cast<PFN_vkVoidFunction>(&GetInstanceProcAddr);
+    if (!strcmp(name, "vkGetDeviceProcAddr"))
+        return reinterpret_cast<PFN_vkVoidFunction>(&GetDeviceProcAddr);
+    if (instance) {
+        if (auto proc = GetReflexProc(name))
+            return proc;
+    }
+    return vkroots::GetInstanceProcAddr<VkInstanceOverrides, VkDeviceOverrides>(instance, name);
+}
+
+VK_LAYER_EXPORT VKAPI_ATTR VkResult VKAPI_CALL VKROOTS_NEGOTIATION_INTERFACE(VkNegotiateLayerInterface* info) {
+    auto result = vkroots::NegotiateLoaderLayerInterfaceVersion<VkInstanceOverrides, VkDeviceOverrides>(info);
+    if (result == VK_SUCCESS) {
+        info->pfnGetDeviceProcAddr = GetDeviceProcAddr;
+        info->pfnGetInstanceProcAddr = GetInstanceProcAddr;
+    }
+    return result;
+}
