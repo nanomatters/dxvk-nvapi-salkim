@@ -2,6 +2,7 @@
 
 #include "../nvapi_private.h"
 #include "../shared/vk.h"
+#include "../../layer/reflex_device.h"
 
 namespace dxvk {
     enum class LowLatencyDeviceImplementation : uint8_t {
@@ -96,10 +97,10 @@ namespace dxvk {
             VkDevice device,
             VkSemaphore semaphore,
             PFN_PARAM(vkDestroySemaphore),
-            PFN_PARAM(vkSetLatencySleepModeNV),
-            PFN_PARAM(vkLatencySleepNV),
-            PFN_PARAM(vkGetLatencyTimingsNV),
-            PFN_PARAM(vkSetLatencyMarkerNV),
+            PFN_PARAM(vkSetLatencySleepModeDXVK),
+            PFN_PARAM(vkLatencySleepDXVK),
+            PFN_PARAM(vkGetLatencyTimingsDXVK),
+            PFN_PARAM(vkSetLatencyMarkerDXVK),
             PFN_PARAM(vkQueueNotifyOutOfBandNV));
 #undef PFN_PARAM
 
@@ -115,10 +116,10 @@ namespace dxvk {
         bool m_lowLatencyMode{};
 #define PFN_MEMBER(proc) \
     PFN_##proc m_##proc {}
-        PFN_MEMBER(vkSetLatencySleepModeNV);
-        PFN_MEMBER(vkLatencySleepNV);
-        PFN_MEMBER(vkGetLatencyTimingsNV);
-        PFN_MEMBER(vkSetLatencyMarkerNV);
+        PFN_MEMBER(vkSetLatencySleepModeDXVK);
+        PFN_MEMBER(vkLatencySleepDXVK);
+        PFN_MEMBER(vkGetLatencyTimingsDXVK);
+        PFN_MEMBER(vkSetLatencyMarkerDXVK);
         PFN_MEMBER(vkQueueNotifyOutOfBandNV);
 #undef PFN_MEMBER
     };
