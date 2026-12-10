@@ -46,10 +46,10 @@ namespace dxvk {
 
         std::tie(lowLatencyDevice, vr) = NvapiVulkanLowLatencyLegacyDevice::TryCreate(m_vk.get(), device);
 
-        if (!lowLatencyDevice || vr != VK_SUCCESS)
+        if (vr == VK_ERROR_EXTENSION_NOT_PRESENT)
             std::tie(lowLatencyDevice, vr) = NvapiVulkanLowLatency2LayerDevice::TryCreate(m_vk.get(), device);
 
-        if (!lowLatencyDevice || vr != VK_SUCCESS)
+        if (vr == VK_ERROR_EXTENSION_NOT_PRESENT)
             std::tie(lowLatencyDevice, vr) = NvapiVulkanLowLatencyFakeDevice::TryCreate(m_vk.get(), device);
 
         if (!lowLatencyDevice || vr != VK_SUCCESS)

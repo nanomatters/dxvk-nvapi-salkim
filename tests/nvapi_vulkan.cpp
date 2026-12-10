@@ -35,13 +35,15 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             .RETURN(nullptr);
         REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkShutdownLatencyDeviceLegacyNV"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetReflexSupportDXVK"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeDXVK"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepDXVK"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsDXVK"))))
+            .RETURN(nullptr);
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerDXVK"))))
             .RETURN(nullptr);
         REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkQueueNotifyOutOfBandNV"))))
             .RETURN(nullptr);
@@ -79,13 +81,15 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             .RETURN(nullptr);
         REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkShutdownLatencyDeviceLegacyNV"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetReflexSupportDXVK"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeDXVK"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepDXVK"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsDXVK"))))
+            .RETURN(nullptr);
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerDXVK"))))
             .RETURN(nullptr);
         REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkQueueNotifyOutOfBandNV"))))
             .RETURN(nullptr);
@@ -131,13 +135,15 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             .RETURN(nullptr);
         REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkShutdownLatencyDeviceLegacyNV"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetReflexSupportDXVK"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeDXVK"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepDXVK"))))
             .RETURN(nullptr);
-        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerNV"))))
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsDXVK"))))
+            .RETURN(nullptr);
+        REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerDXVK"))))
             .RETURN(nullptr);
         REQUIRE_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkQueueNotifyOutOfBandNV"))))
             .RETURN(nullptr);
@@ -230,18 +236,27 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             REQUIRE(NvAPI_Vulkan_DestroyLowLatencyDevice(vkDevice.get()) == NVAPI_OK);
         }
 
+        SECTION("A native initialization error does not select another backend") {
+            auto device = std::make_unique<VkDeviceMock>();
+            REQUIRE_CALL(*device, vkCreateSemaphore(_, _, _, _)).RETURN(VK_ERROR_DEVICE_LOST);
+            FORBID_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetReflexSupportDXVK"))));
+            HANDLE semaphore = nullptr;
+            REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(device.get(), &semaphore) == NVAPI_ERROR);
+            REQUIRE(semaphore == nullptr);
+        }
+
         SECTION("Uses LowLatencyLegacy over LowLatency2Layer if both are available") {
             auto vkSemaphore = reinterpret_cast<VkSemaphore>(0x12345678);
             auto vkDevice = std::make_unique<VkDeviceMock>();
 
-            ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeNV"))))
-                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::SetLatencySleepModeNV));
-            ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepNV"))))
-                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::LatencySleepNV));
-            ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsNV"))))
-                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::GetLatencyTimingsNV));
-            ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerNV"))))
-                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::SetLatencyMarkerNV));
+            ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencySleepModeDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::SetLatencySleepModeDXVK));
+            ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkLatencySleepDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::LatencySleepDXVK));
+            ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetLatencyTimingsDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::GetLatencyTimingsDXVK));
+            ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSetLatencyMarkerDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::SetLatencyMarkerDXVK));
             ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkQueueNotifyOutOfBandNV"))))
                 .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkQueueMock::QueueNotifyOutOfBandNV));
 
@@ -255,7 +270,7 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
 
             REQUIRE_CALL(*vkDevice, vkSetLatencySleepModeLegacyNV(_, _, _, _))
                 .WITH(_2 == VK_TRUE && _3 == VK_FALSE && _4 == 16666);
-            FORBID_CALL(*vkDevice, vkSetLatencySleepModeNV(_, _, _));
+            FORBID_CALL(*vkDevice, vkSetLatencySleepModeDXVK(_, _));
 
             NV_VULKAN_SET_SLEEP_MODE_PARAMS setSleepModeParams;
             setSleepModeParams.version = NV_VULKAN_SET_SLEEP_MODE_PARAMS_VER1;
@@ -377,6 +392,24 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
         auto e1 = VkMock::ConfigureDefaultPFN(*t->Vk());
         auto e2 = VkMock::ConfigureLL2PFN(*t->Vk());
 
+        SECTION("A pass-through device cannot use the private layer backend") {
+            auto vkDevice = std::make_unique<VkDeviceMock>();
+            ALLOW_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkGetReflexSupportDXVK"))))
+                .RETURN(reinterpret_cast<PFN_vkVoidFunction>(VkDeviceMock::UnsupportedReflex));
+            FORBID_CALL(*vkDevice, vkCreateSemaphore(_, _, _, _));
+            HANDLE semaphore = nullptr;
+            REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(vkDevice.get(), &semaphore) == NVAPI_NO_IMPLEMENTATION);
+        }
+
+        SECTION("A semaphore allocation failure is returned without trying fake Reflex") {
+            auto vkDevice = std::make_unique<VkDeviceMock>();
+            REQUIRE_CALL(*vkDevice, vkCreateSemaphore(_, _, _, _)).RETURN(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+            FORBID_CALL(*t->Vk(), GetDeviceProcAddr(_, eq(std::string_view("vkSignalSemaphoreKHR"))));
+            HANDLE semaphore = nullptr;
+            REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(vkDevice.get(), &semaphore) == NVAPI_ERROR);
+            REQUIRE(semaphore == nullptr);
+        }
+
         SECTION("InitLowLatencyDevice and DestroyLowLatencyDevice returns OK") {
             auto vkSemaphore = reinterpret_cast<VkSemaphore>(0x12345678);
             auto vkDevice = std::make_unique<VkDeviceMock>();
@@ -399,20 +432,22 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             auto vkQueue = std::make_unique<VkQueueMock>();
             HANDLE signalSemaphoreHandle = VK_NULL_HANDLE;
 
+            auto vkSemaphore = reinterpret_cast<VkSemaphore>(0x12345678);
             ALLOW_CALL(*vkDevice, vkCreateSemaphore(_, _, _, _))
+                .LR_SIDE_EFFECT(*_4 = vkSemaphore)
                 .RETURN(VK_SUCCESS);
             ALLOW_CALL(*vkDevice, vkDestroySemaphore(_, _, _));
 
             SECTION("SetSleepMode / GetSleepStatus returns OK") {
                 sequence seq1, seq2;
 
-                REQUIRE_CALL(*vkDevice, vkSetLatencySleepModeNV(_, _, _))
+                REQUIRE_CALL(*vkDevice, vkSetLatencySleepModeDXVK(_, _))
                     .IN_SEQUENCE(seq1)
-                    .WITH(_3->lowLatencyMode == true && _3->lowLatencyBoost == true && _3->minimumIntervalUs == 4)
+                    .WITH(_2->lowLatencyMode == true && _2->lowLatencyBoost == true && _2->minimumIntervalUs == 4)
                     .RETURN(VK_SUCCESS);
-                REQUIRE_CALL(*vkDevice, vkSetLatencySleepModeNV(_, _, _))
+                REQUIRE_CALL(*vkDevice, vkSetLatencySleepModeDXVK(_, _))
                     .IN_SEQUENCE(seq2)
-                    .WITH(_3->lowLatencyMode == false && _3->lowLatencyBoost == false)
+                    .WITH(_2->lowLatencyMode == false && _2->lowLatencyBoost == false)
                     .RETURN(VK_SUCCESS);
 
                 REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(vkDevice.get(), &signalSemaphoreHandle) == NVAPI_OK);
@@ -439,16 +474,16 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
                 REQUIRE(NvAPI_Vulkan_DestroyLowLatencyDevice(vkDevice.get()) == NVAPI_OK);
             }
 
-            SECTION("GetSleepStatus returns previous value if `vkSetLatencySleepModeNV` fails") {
+            SECTION("GetSleepStatus returns previous value if `vkSetLatencySleepModeDXVK` fails") {
                 sequence seq1, seq2;
 
-                REQUIRE_CALL(*vkDevice, vkSetLatencySleepModeNV(_, _, _))
+                REQUIRE_CALL(*vkDevice, vkSetLatencySleepModeDXVK(_, _))
                     .IN_SEQUENCE(seq1)
-                    .WITH(_3->lowLatencyMode == true && _3->lowLatencyBoost == true && _3->minimumIntervalUs == 4)
+                    .WITH(_2->lowLatencyMode == true && _2->lowLatencyBoost == true && _2->minimumIntervalUs == 4)
                     .RETURN(VK_SUCCESS);
-                REQUIRE_CALL(*vkDevice, vkSetLatencySleepModeNV(_, _, _))
+                REQUIRE_CALL(*vkDevice, vkSetLatencySleepModeDXVK(_, _))
                     .IN_SEQUENCE(seq2)
-                    .WITH(_3->lowLatencyMode == false && _3->lowLatencyBoost == false)
+                    .WITH(_2->lowLatencyMode == false && _2->lowLatencyBoost == false)
                     .RETURN(VK_ERROR_UNKNOWN);
 
                 REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(vkDevice.get(), &signalSemaphoreHandle) == NVAPI_OK);
@@ -478,8 +513,8 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             SECTION("Sleep returns OK") {
                 auto signal = 1365ULL;
 
-                REQUIRE_CALL(*vkDevice, vkLatencySleepNV(_, _, _))
-                    .WITH(_3->value == signal)
+                REQUIRE_CALL(*vkDevice, vkLatencySleepDXVK(_, _, _))
+                    .WITH(_2 == vkSemaphore && _3 == signal)
                     .RETURN(VK_SUCCESS);
 
                 REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(vkDevice.get(), &signalSemaphoreHandle) == NVAPI_OK);
@@ -488,13 +523,13 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             }
 
             SECTION("GetLatency returns OK") {
-                REQUIRE_CALL(*vkDevice, vkGetLatencyTimingsNV(_, _, _))
+                REQUIRE_CALL(*vkDevice, vkGetLatencyTimingsDXVK(_, _))
                     .SIDE_EFFECT({
-                        _3->timingCount = 64;
-                        _3->pTimings[0].presentID = 5;
-                        _3->pTimings[0].inputSampleTimeUs = 8;
-                        _3->pTimings[1].presentID = 6;
-                        _3->pTimings[1].inputSampleTimeUs = 7;
+                        _2->timingCount = 64;
+                        _2->pTimings[0].presentID = 5;
+                        _2->pTimings[0].inputSampleTimeUs = 8;
+                        _2->pTimings[1].presentID = 6;
+                        _2->pTimings[1].inputSampleTimeUs = 7;
                     });
 
                 REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(vkDevice.get(), &signalSemaphoreHandle) == NVAPI_OK);
@@ -511,10 +546,10 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             }
 
             SECTION("GetLatency with other than 64 reports clears timings returns OK") {
-                REQUIRE_CALL(*vkDevice, vkGetLatencyTimingsNV(_, _, _))
+                REQUIRE_CALL(*vkDevice, vkGetLatencyTimingsDXVK(_, _))
                     .SIDE_EFFECT({
-                        _3->timingCount = 1;
-                        _3->pTimings[0].presentID = 5;
+                        _2->timingCount = 1;
+                        _2->pTimings[0].presentID = 5;
                     });
 
                 REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(vkDevice.get(), &signalSemaphoreHandle) == NVAPI_OK);
@@ -531,8 +566,8 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             }
 
             SECTION("SetLatencyMarker returns OK") {
-                REQUIRE_CALL(*vkDevice, vkSetLatencyMarkerNV(_, _, _))
-                    .WITH(_3->marker == VK_LATENCY_MARKER_PRESENT_START_NV);
+                REQUIRE_CALL(*vkDevice, vkSetLatencyMarkerDXVK(_, _))
+                    .WITH(_2->marker == VK_LATENCY_MARKER_PRESENT_START_NV);
 
                 REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(vkDevice.get(), &signalSemaphoreHandle) == NVAPI_OK);
 
@@ -545,7 +580,7 @@ TEST_CASE("Vulkan methods succeed", "[.vulkan]") {
             }
 
             SECTION("SetLatencyMarker drops unknown marker types and returns OK") {
-                FORBID_CALL(*vkDevice, vkSetLatencyMarkerNV(_, _, _));
+                FORBID_CALL(*vkDevice, vkSetLatencyMarkerDXVK(_, _));
 
                 REQUIRE(NvAPI_Vulkan_InitLowLatencyDevice(vkDevice.get(), &signalSemaphoreHandle) == NVAPI_OK);
 
