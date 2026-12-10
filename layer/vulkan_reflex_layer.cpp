@@ -307,104 +307,103 @@ struct VkInstanceOverrides {
 
         auto& context = dispatch.pInstanceDispatch->UserData.cast<ReflexInstanceContextData>();
 
-        uint32_t count;
-        auto vr = dispatch.EnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, nullptr);
-
-        if (vr != VK_SUCCESS)
-            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
-
-        std::vector<VkExtensionProperties> properties{count};
-        vr = dispatch.EnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, properties.data());
-
-        if (vr != VK_SUCCESS)
-            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
-
-        if (std::ranges::none_of(properties, [&](auto& prop) { return prop.extensionName == ll2 && prop.specVersion >= 2; })) {
-            INFO("%s not supported by physical device, skipping setup of compatibility layer (%s/%s)", ll2.data(), context.applicationName.c_str(), context.engineName.c_str());
-            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
-        }
-
         auto info = *pCreateInfo;
+        std::vector<const char*> extensions;
+        if (info.enabledExtensionCount)
+            extensions.assign(info.ppEnabledExtensionNames, info.ppEnabledExtensionNames + info.enabledExtensionCount);
 
-        for (auto ext = info.ppEnabledExtensionNames; ext && ext < info.ppEnabledExtensionNames + info.enabledExtensionCount; ++ext) {
-            if (*ext == ll2) {
-                INFO("%s already requested by the application, skipping setup of compatibility layer (%s/%s)", ll2.data(), context.applicationName.c_str(), context.engineName.c_str());
+        auto requested = [&](std::string_view name) {
+            return std::ranges::find(extensions, name) != extensions.end();
+        };
+        auto addExtension = [&](std::string_view name) {
+            if (!requested(name))
+                extensions.push_back(name.data());
+        };
+
+        // The application owns the swapchains and frame IDs on this device.
+        if (requested(ll2))
+            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
+
+        uint32_t count = 0;
+        if (dispatch.EnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, nullptr) != VK_SUCCESS)
+            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
+        std::vector<VkExtensionProperties> properties(count);
+        if (dispatch.EnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, properties.data()) != VK_SUCCESS)
+            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
+        properties.resize(count);
+        auto supports = [&](std::string_view name, uint32_t revision = 1) {
+            return std::ranges::any_of(properties, [&](const auto& p) {
+                return name == p.extensionName && p.specVersion >= revision;
+            });
+        };
+
+        // Revision 2 of the original extension implements the device-scoped NVAPI contract directly.
+        const bool native = supports(ll, 2);
+        if (!native && !supports(ll2, 2))
+            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
+
+        VkPhysicalDeviceProperties gpu;
+        dispatch.GetPhysicalDeviceProperties(physicalDevice, &gpu);
+        const bool coreTimeline = std::min(context.apiVersion, gpu.apiVersion) >= VK_API_VERSION_1_2;
+        if (!coreTimeline && !supports(ts))
+            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
+
+        VkPhysicalDeviceTimelineSemaphoreFeatures timeline{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
+        VkPhysicalDevicePresentIdFeaturesKHR presentId{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+        if (!native && injectFrameIDs && supports(pid))
+            timeline.pNext = &presentId;
+        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &timeline};
+        if (context.apiVersion >= VK_API_VERSION_1_1)
+            dispatch.GetPhysicalDeviceFeatures2(physicalDevice, &features);
+        else
+            dispatch.GetPhysicalDeviceFeatures2KHR(physicalDevice, &features);
+        if (!timeline.timelineSemaphore)
+            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
+
+        // Respect feature structures owned by the application; only prepend missing ones.
+        auto vk12 = vkroots::FindInChain<VkPhysicalDeviceVulkan12Features>(info.pNext);
+        auto appTimeline = vkroots::FindInChain<VkPhysicalDeviceTimelineSemaphoreFeatures>(info.pNext);
+        if ((vk12 && !vk12->timelineSemaphore) || (appTimeline && !appTimeline->timelineSemaphore))
+            return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
+        timeline.pNext = nullptr;
+        if (!vk12 && !appTimeline)
+            ::AddToChain(&info, &timeline);
+        if (!coreTimeline)
+            addExtension(ts);
+
+        if (native) {
+            addExtension(ll);
+        } else {
+            // low_latency2 requires present_id or present_id2 even without frame ID injection.
+            if (supports(pid))
+                addExtension(pid);
+            else if (injectFrameIDs || !requested("VK_KHR_present_id2")) {
                 return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
             }
-        }
-
-        auto extensions = info.ppEnabledExtensionNames && info.enabledExtensionCount
-            ? std::vector<const char*>{
-                  info.ppEnabledExtensionNames,
-                  info.ppEnabledExtensionNames + info.enabledExtensionCount}
-            : injectFrameIDs ? std::vector<const char*>{{ts.data(), ll2.data(), pid.data()}}
-                             : std::vector<const char*>{{ts.data(), ll2.data()}};
-
-        auto presentIdFeatures = VkPhysicalDevicePresentIdFeaturesKHR{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
-            .presentId = VK_TRUE,
-        };
-
-        auto timelineSemaphoreFeatures = VkPhysicalDeviceTimelineSemaphoreFeatures{
-            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES,
-            .timelineSemaphore = VK_TRUE,
-        };
-
-        bool hasLL2 = false;
-
-        for (auto& ext : extensions) {
-            static constexpr auto llSize = ll.size();
-
-            if (!strncmp(ext, ll.data(), llSize)) {
-                auto c = ext[llSize];
-
-                if (!c)
-                    ext = ll2.data();
-                else if (c != '2' || ext[llSize + 1])
-                    continue;
-
-                hasLL2 = true;
+            if (injectFrameIDs) {
+                auto appPresentId = vkroots::FindInChain<VkPhysicalDevicePresentIdFeaturesKHR>(info.pNext);
+                if (!presentId.presentId || (appPresentId && !appPresentId->presentId))
+                    return dispatch.CreateDevice(physicalDevice, pCreateInfo, pAllocator, pDevice);
+                if (!appPresentId)
+                    ::AddToChain(&info, &presentId);
             }
+            std::erase_if(extensions, [](const char* name) { return name == ll; });
+            addExtension(ll2);
         }
-
-        if (!hasLL2)
-            extensions.push_back(ll2.data());
-
-        if (context.apiVersion < VK_API_VERSION_1_2) {
-            if (std::ranges::find(extensions, ts) == extensions.end())
-                extensions.push_back(ts.data());
-        }
-
-        auto pNext = const_cast<void*>(info.pNext);
-
-        if (injectFrameIDs) {
-            if (std::ranges::find(extensions, pid) == extensions.end())
-                extensions.push_back(pid.data());
-
-            if (auto f = vkroots::FindInChainMutable<VkPhysicalDevicePresentIdFeaturesKHR>(pNext))
-                f->presentId = VK_TRUE;
-            else
-                ::AddToChain(&info, &presentIdFeatures);
-        }
-
-        if (auto f = vkroots::FindInChainMutable<VkPhysicalDeviceVulkan12Features>(pNext))
-            f->timelineSemaphore = VK_TRUE;
-        else if (auto f = vkroots::FindInChainMutable<VkPhysicalDeviceTimelineSemaphoreFeatures>(pNext))
-            f->timelineSemaphore = VK_TRUE;
-        else
-            ::AddToChain(&info, &timelineSemaphoreFeatures);
 
         info.ppEnabledExtensionNames = extensions.data();
         info.enabledExtensionCount = extensions.size();
 
-        vr = dispatch.CreateDevice(physicalDevice, &info, pAllocator, pDevice);
+        auto vr = dispatch.CreateDevice(physicalDevice, &info, pAllocator, pDevice);
 
         if (vr != VK_SUCCESS)
             return vr;
 
-        vkroots::LookupDispatch(*pDevice)->UserData.emplace<ReflexDeviceContextData>();
+        if (!native)
+            vkroots::LookupDispatch(*pDevice)->UserData.emplace<ReflexDeviceContextData>();
 
-        INFO("Setup of compatibility layer succeeded (%s/%s)", context.applicationName.c_str(), context.engineName.c_str());
+        INFO("Using %s Reflex implementation (%s/%s)", native ? "native" : "swapchain",
+            context.applicationName.c_str(), context.engineName.c_str());
         return VK_SUCCESS;
     }
 };
