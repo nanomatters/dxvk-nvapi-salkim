@@ -134,12 +134,16 @@ TEST_CASE("D3D12 heap placement hint", "[.d3d12]") {
     void* heap{};
     const auto& iid = __uuidof(ID3D12Heap);
 
+    const D3D12_HEAP_PROPERTIES customUpload{D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE, D3D12_MEMORY_POOL_L0, 1, 1};
+
     SECTION("Required pointers") {
         CHECK(NvAPI_D3D12_CreateHeap2(nullptr, &desc, &params, iid, &heap) == NVAPI_INVALID_POINTER);
         CHECK(NvAPI_D3D12_CreateHeap2(d3d12, nullptr, &params, iid, &heap) == NVAPI_INVALID_POINTER);
         CHECK(NvAPI_D3D12_CreateHeap2(d3d12, &desc, &params, iid, nullptr) == NVAPI_INVALID_POINTER);
     }
     SECTION("Forward the original descriptor and IID for an eligible hint") {
+        if (GENERATE(false, true))
+            desc.Properties = customUpload;
         REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12DXVKInteropDevice4), _))
             .LR_SIDE_EFFECT(*_2 = static_cast<ID3D12DXVKInteropDevice4*>(&device)).RETURN(S_OK);
         REQUIRE_CALL(device, Release()).RETURN(0);
@@ -148,26 +152,35 @@ TEST_CASE("D3D12 heap placement hint", "[.d3d12]") {
         CHECK(NvAPI_D3D12_CreateHeap2(d3d12, &desc, &params, iid, &heap) == (SUCCEEDED(hr) ? NVAPI_OK : NVAPI_ERROR));
     }
     SECTION("An older backend can ignore the hint") {
+        if (GENERATE(false, true))
+            desc.Properties = customUpload;
         REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12DXVKInteropDevice4), _)).RETURN(E_NOINTERFACE);
         REQUIRE_CALL(device, CreateHeap(&desc, iid, &heap)).RETURN(S_OK);
         CHECK(NvAPI_D3D12_CreateHeap2(d3d12, &desc, &params, iid, &heap) == NVAPI_OK);
     }
     SECTION("Other heaps and absent hints use ordinary CreateHeap") {
         const NV_HEAP_PARAMS noHint{NV_HEAP_PARAMS_VER, NV_D3D12_HEAP_FLAG_NONE};
+        const D3D12_HEAP_PROPERTIES customReadback{D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_MEMORY_POOL_L0, 1, 1};
+        const D3D12_HEAP_PROPERTIES customGpuUpload{D3D12_HEAP_TYPE_CUSTOM, D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE, D3D12_MEMORY_POOL_L1, 1, 1};
         const struct {
             const NV_HEAP_PARAMS* hint;
-            D3D12_HEAP_TYPE type;
+            D3D12_HEAP_PROPERTIES properties;
             D3D12_HEAP_FLAGS flags;
         } cases[] = {
-            {nullptr, D3D12_HEAP_TYPE_UPLOAD, D3D12_HEAP_FLAG_NONE},
-            {&noHint, D3D12_HEAP_TYPE_UPLOAD, D3D12_HEAP_FLAG_NONE},
-            {&params, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE},
-            {&params, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_FLAG_NONE},
-            {&params, D3D12_HEAP_TYPE_UPLOAD, D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER},
+            {nullptr, desc.Properties, D3D12_HEAP_FLAG_NONE},
+            {&noHint, desc.Properties, D3D12_HEAP_FLAG_NONE},
+            {&params, {D3D12_HEAP_TYPE_DEFAULT, {}, {}, 1, 1}, D3D12_HEAP_FLAG_NONE},
+            {&params, {D3D12_HEAP_TYPE_READBACK, {}, {}, 1, 1}, D3D12_HEAP_FLAG_NONE},
+            {&params, desc.Properties, D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER},
+            {nullptr, customUpload, D3D12_HEAP_FLAG_NONE},
+            {&noHint, customUpload, D3D12_HEAP_FLAG_NONE},
+            {&params, customReadback, D3D12_HEAP_FLAG_NONE},
+            {&params, customGpuUpload, D3D12_HEAP_FLAG_NONE},
+            {&params, customUpload, D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER},
         };
         const auto hr = GENERATE(S_OK, E_INVALIDARG);
         for (const auto& c : cases) {
-            desc.Properties.Type = c.type;
+            desc.Properties = c.properties;
             desc.Flags = c.flags;
             REQUIRE_CALL(device, CreateHeap(&desc, iid, &heap)).LR_RETURN(hr);
             CHECK(NvAPI_D3D12_CreateHeap2(d3d12, &desc, c.hint, iid, &heap) == (SUCCEEDED(hr) ? NVAPI_OK : NVAPI_ERROR));

@@ -450,10 +450,16 @@ NVAPI_FUNCTION NvAPI_D3D12_CreateHeap2(ID3D12Device* pDevice, const D3D12_HEAP_D
     if (!findD3d12Adapter(pDevice))
         return NvidiaDeviceNotFound(n);
 
+    // GetCustomHeapProperties(UPLOAD) returns a write-combined L0 heap on discrete GPUs.
+    const auto& props = pDesc->Properties;
+    const bool upload = props.Type == D3D12_HEAP_TYPE_UPLOAD
+        || (props.Type == D3D12_HEAP_TYPE_CUSTOM && props.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE
+            && props.MemoryPoolPreference == D3D12_MEMORY_POOL_L0);
+
     Com<ID3D12DXVKInteropDevice4> interop;
     HRESULT hr;
     if (pNVHeapParams && (pNVHeapParams->NVHeapFlags & NV_D3D12_HEAP_FLAG_CPUVISIBLE_VIDMEM)
-        && pDesc->Properties.Type == D3D12_HEAP_TYPE_UPLOAD && !(pDesc->Flags & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER)
+        && upload && !(pDesc->Flags & D3D12_HEAP_FLAG_SHARED_CROSS_ADAPTER)
         && SUCCEEDED(pDevice->QueryInterface(IID_PPV_ARGS(&interop))))
         hr = interop->CreateCpuVisibleVidmemHeap(pDesc, riid, ppvHeap);
     else
