@@ -481,7 +481,10 @@ NVAPI_FUNCTION NvAPI_D3D12_QueryCpuVisibleVidmem(ID3D12Device* pDevice, NvU64* p
     auto adapter = findD3d12Adapter(pDevice);
     if (!adapter)
         return NvidiaDeviceNotFound(n);
-    if (!adapter->QueryCpuVisibleVidmem(*pTotalBytes, *pFreeBytes))
+
+    Com<ID3D12DXVKInteropDevice4> interop;
+    if (FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&interop)))
+        || !adapter->QueryCpuVisibleVidmem(*pTotalBytes, *pFreeBytes))
         return NotSupported(n, alreadyLoggedUnsupported);
 
     return Ok(n, alreadyLogged);
