@@ -57,12 +57,23 @@ TEST_CASE("D3D12 CPU-visible video memory", "[.d3d12]") {
         luid.LowPart++;
         CHECK(NvAPI_D3D12_QueryCpuVisibleVidmem(d3d12, &total, &available) == NVAPI_NVIDIA_DEVICE_NOT_FOUND);
     }
+    SECTION("A device without placement hints cannot advertise CPU-visible video memory") {
+        REQUIRE(NvAPI_Initialize() == NVAPI_OK);
+        REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12DXVKInteropDevice4), _)).RETURN(E_NOINTERFACE);
+        CHECK(NvAPI_D3D12_QueryCpuVisibleVidmem(d3d12, &total, &available) == NVAPI_NOT_SUPPORTED);
+    }
     SECTION("A missing memory budget leaves the outputs alone") {
+        REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12DXVKInteropDevice4), _))
+            .LR_SIDE_EFFECT(*_2 = static_cast<ID3D12DXVKInteropDevice4*>(&device)).RETURN(S_OK);
+        REQUIRE_CALL(device, Release()).RETURN(0);
         extensions.erase(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
         REQUIRE(NvAPI_Initialize() == NVAPI_OK);
         CHECK(NvAPI_D3D12_QueryCpuVisibleVidmem(d3d12, &total, &available) == NVAPI_NOT_SUPPORTED);
     }
     SECTION("Budget covers only mappable device-local heaps") {
+        REQUIRE_CALL(device, QueryInterface(__uuidof(ID3D12DXVKInteropDevice4), _))
+            .TIMES(3).LR_SIDE_EFFECT(*_2 = static_cast<ID3D12DXVKInteropDevice4*>(&device)).RETURN(S_OK);
+        REQUIRE_CALL(device, Release()).TIMES(3).RETURN(0);
         ALLOW_CALL(*env.Vk(), GetInstanceProcAddr(instance, eq(std::string_view("vkGetPhysicalDeviceMemoryProperties2"))))
             .RETURN(reinterpret_cast<PFN_vkVoidFunction>(MemorySnapshot::query));
         REQUIRE(NvAPI_Initialize() == NVAPI_OK);
